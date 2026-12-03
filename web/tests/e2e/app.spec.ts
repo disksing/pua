@@ -3031,6 +3031,46 @@ test("adds, drags, resizes and collapses task state bars in the dock and drawer"
   }
 });
 
+test("fits the published HTML viewport to the selected card height", async ({ page }) => {
+  await installMockApi(page);
+  const card = {
+    id:"html", kind:"html", source:"agent", title:"Published HTML", version:1, height:199,
+    content:{html:Array.from({length:8}, (_, index) => `<div style="height:32px">Row ${index + 1}</div>`).join("")},
+  };
+  await page.route("**/api/workspaces/ws-test/cards", route => {
+    const cards = [card, {...card, id:"short", title:"Short HTML", height:48}, {...card, id:"auto", title:"Automatic HTML", height:undefined}];
+    if (route.request().method() === "GET") return json(route, cards);
+    card.height = route.request().postDataJSON().height;
+    card.version++;
+    return json(route, {cards});
+  });
+  await page.goto("/w/ws-test/r/project1.task1");
+  const article = (title:string) => page.locator("#agentPanel article").filter({has:page.getByRole("button", {name:title, exact:true})});
+  const published = article(card.title);
+  const viewport = published.locator("iframe");
+  const expectFit = async (title:string, height:number) => {
+    const body = article(title).locator(".body");
+    await expect(body).toHaveCSS("height", `${height}px`);
+    const contentHeight = await body.evaluate(node => {
+      const style = getComputedStyle(node);
+      return node.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+    });
+    await expect(body.locator("iframe")).toHaveCSS("height", `${contentHeight}px`);
+    expect(await body.evaluate(node => node.scrollHeight - node.clientHeight)).toBe(0);
+  };
+  await expectFit(card.title, 199);
+  await expectFit("Short HTML", 48);
+  await expect(article("Automatic HTML").locator("iframe")).toHaveCSS("height", "150px");
+  await published.getByRole("button", {name:"Resize Published HTML"}).press("ArrowDown");
+  await expectFit(card.title, 215);
+  await page.setViewportSize({width:320, height:800});
+  await page.getByRole("button", {name:"Open workspace cards"}).click();
+  await expectFit(card.title, 215);
+  const lastRow = viewport.contentFrame().getByText("Row 8");
+  await lastRow.scrollIntoViewIfNeeded();
+  expect(await lastRow.evaluate(node => node.ownerDocument.scrollingElement!.scrollTop)).toBeGreaterThan(0);
+});
+
 test("adds Magpie usage and keeps multiple accounts readable in a narrow drawer", async ({ page }) => {
   test.setTimeout(90000);
   await installMockApi(page);

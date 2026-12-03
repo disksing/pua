@@ -285,7 +285,7 @@
         {#if !card.collapsed}
           {@const activeHeight = preview && "height" in preview ? preview : pendingHeight}
           {@const height = activeHeight?.id === card.id ? activeHeight.height : card.height}
-          <div class="body" style:height={height ? `${height}px`:undefined}>
+          <div class="body" class:sized-html={card.kind === "html" && !!height} style:height={height ? `${height}px`:undefined}>
             {#if card.kind === "quota"}
               {#if data?.quota}
                 <MagpieQuota quota={data.quota} hiddenKeys={card.hiddenQuotaKeys ?? []}/>
@@ -350,6 +350,7 @@
   .chevron { flex:none; width:6px; height:6px; border:solid var(--card-muted); border-width:0 1px 1px 0; transform:rotate(45deg) }
   .name[aria-expanded="false"] .chevron { transform:rotate(-45deg) }
   .body { padding:0 14px 4px; overflow:auto }
+  .sized-html > :global(iframe) { display:block; height:100%; min-height:0 }
   details { position:relative }
   summary { list-style:none; padding:5px; color:var(--card-muted); border-radius:4px }
   summary::-webkit-details-marker { display:none }

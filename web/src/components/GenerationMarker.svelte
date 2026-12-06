@@ -33,6 +33,8 @@
   <span class="generation-meta">
     <span>{generation.provider || generation.providerId || "Unknown provider"}</span>
     <span>{generation.model || "Unknown model"}</span>
+    {#if generation.selectionReason}<span>{generation.selectionReason}</span>{/if}
+    {#if generation.retireReason}<span>{generation.retireReason}</span>{/if}
     {#if totals}
       <span data-generation-turn-count>{totals.count} {totals.count === 1 ? "Turn" : "Turns"}</span>
       <span data-generation-duration>{executionMs === undefined ? "Execution time unavailable" : `${executionDuration(executionMs)} execution`}</span>

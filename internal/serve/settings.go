@@ -124,5 +124,8 @@ func configuredAgentProfileName(routes []agentProfileRoute, key string) string {
 	if !ok {
 		return ""
 	}
+	if len(route.AgentNames) > 0 {
+		return route.AgentNames[0]
+	}
 	return strings.TrimSpace(route.AgentName)
 }

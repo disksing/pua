@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/disksing/pua/agenthub/internal/config"
 	"github.com/disksing/pua/agenthub/internal/semantic"
@@ -292,6 +295,10 @@ func (c *codexSession) notification(method string, params json.RawMessage) {
 	case "turn/completed":
 		c.setActiveTurn("")
 		event.Type, event.TurnDone = "provider.turn.completed", true
+		if lookup(params, "turn", "status") == "failed" {
+			event.Data, _ = codexErrorData(method, params)
+			event.Type, event.TurnFailed = "provider.error", true
+		}
 	case "turn/failed":
 		c.setActiveTurn("")
 		event.Data, _ = codexErrorData(method, params)
@@ -339,8 +346,18 @@ func (c *codexSession) notification(method string, params json.RawMessage) {
 }
 
 func codexErrorData(method string, params json.RawMessage) (map[string]any, bool) {
+	type upstreamError struct {
+		Info    json.RawMessage   `json:"codexErrorInfo"`
+		RetryAt string            `json:"retryAt"`
+		Code    string            `json:"code"`
+		Headers map[string]string `json:"headers"`
+	}
 	var payload struct {
-		WillRetry bool `json:"willRetry"`
+		WillRetry bool           `json:"willRetry"`
+		Error     *upstreamError `json:"error"`
+		Turn      struct {
+			Error *upstreamError `json:"error"`
+		} `json:"turn"`
 	}
 	_ = json.Unmarshal(params, &payload)
 
@@ -370,7 +387,73 @@ func codexErrorData(method string, params json.RawMessage) (map[string]any, bool
 	if details != "" {
 		data["details"] = details
 	}
+	failure := payload.Error
+	if failure == nil {
+		failure = payload.Turn.Error
+	}
+	if failure != nil {
+		kind := codexFailureKind(failure.Info)
+		if kind == "" && (len(failure.Info) == 0 || string(failure.Info) == `"other"`) {
+			switch failure.Code {
+			case "rate_limit_exceeded":
+				kind = "rate_limited"
+			case "model_access_denied", "invalid_api_key":
+				kind = "account_unauthorized"
+			case "server_overloaded", "service_unavailable":
+				kind = "service_unavailable"
+			}
+		}
+		if kind != "" {
+			data["failureKind"] = kind
+			retry, err := time.Parse(time.RFC3339Nano, failure.RetryAt)
+			if err != nil {
+				for name, value := range failure.Headers {
+					if !strings.EqualFold(name, "Retry-After") {
+						continue
+					}
+					value = strings.TrimSpace(value)
+					if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+						retry = time.Now().Add(time.Duration(seconds) * time.Second)
+					} else {
+						retry, _ = http.ParseTime(value)
+					}
+					break
+				}
+			}
+			if !retry.IsZero() {
+				data["retryAt"] = retry.UTC().Format(time.RFC3339Nano)
+			}
+		}
+	}
 	return data, payload.WillRetry
+}
+
+func codexFailureKind(info json.RawMessage) string {
+	var code string
+	if json.Unmarshal(info, &code) == nil {
+		switch code {
+		case "rateLimitExceeded", "usageLimitExceeded":
+			return "rate_limited"
+		case "serverOverloaded", "flexUnavailable":
+			return "service_unavailable"
+		case "unauthorized":
+			return "account_unauthorized"
+		}
+	}
+	var variants map[string]struct {
+		Status int `json:"httpStatusCode"`
+	}
+	if json.Unmarshal(info, &variants) == nil && len(variants) == 1 {
+		for _, name := range []string{"httpConnectionFailed", "responseStreamConnectionFailed", "responseTooManyFailedAttempts", "responseStreamDisconnected"} {
+			switch variants[name].Status {
+			case 429:
+				return "rate_limited"
+			case 502, 503, 504:
+				return "service_unavailable"
+			}
+		}
+	}
+	return ""
 }
 
 func option(agent config.Agent, key, fallback string) string {

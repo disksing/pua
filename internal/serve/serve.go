@@ -46,9 +46,10 @@ type config struct {
 }
 
 type agentProfileRoute struct {
-	Key         string `json:"key"`
-	Description string `json:"description,omitempty"`
-	AgentName   string `json:"agentName,omitempty"`
+	Key         string   `json:"key"`
+	Description string   `json:"description,omitempty"`
+	AgentName   string   `json:"agentName,omitempty"`
+	AgentNames  []string `json:"agentNames,omitempty"`
 }
 
 type serveWorkspace struct {
@@ -2128,19 +2129,13 @@ func (s *server) saveConfig(cfg config) error {
 	if err != nil {
 		return err
 	}
-	routes := make([]agentHubProfileRoute, 0, len(normalizedProfiles))
-	for _, route := range normalizedProfiles {
-		routes = append(routes, agentHubProfileRoute{
-			Key: route.Key, Description: route.Description, AgentName: route.AgentName,
-		})
-	}
 	data, err := json.MarshalIndent(agentHubServeConfig{
 		Version:            agentHubConfigVersion,
 		ActiveID:           cfg.ActiveID,
 		Workspaces:         cfg.Workspaces,
 		AgentHubEndpoint:   cfg.AgentHubEndpoint,
 		AgentHubInstanceID: cfg.AgentHubInstanceID,
-		AgentProfiles:      routes,
+		AgentProfiles:      normalizedProfiles,
 	}, "", "  ")
 	if err != nil {
 		return err

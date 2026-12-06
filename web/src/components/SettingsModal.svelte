@@ -76,7 +76,7 @@
       {:else if draft.tab === "agenthub"}
         <AgentHubSettingsPanel agentHub={model.agentHub} bind:draft bind:pending onDirty={markDirty} onSaveAgentHub={model.onSaveAgentHub} onSetProviderCommand={model.onSetProviderCommand} onToast={model.onToast} />
       {:else if draft.tab === "profiles"}
-        <ProfilesSettingsPanel agents={model.agents} bind:draft bind:pending onDirty={markDirty} onSaveAgentHub={model.onSaveAgentHub} onToast={model.onToast} />
+        <ProfilesSettingsPanel agents={model.agents} hub={model.agentHub} bind:draft bind:pending onDirty={markDirty} onSaveAgentHub={model.onSaveAgentHub} onToast={model.onToast} />
       {:else}
         <NotificationSettingsPanel notifications={model.notifications} onBrowserNotifications={model.onBrowserNotifications} onCompletionSound={model.onCompletionSound} />
       {/if}

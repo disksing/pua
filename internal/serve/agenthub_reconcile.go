@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -124,7 +125,7 @@ func (rt *agentRuntime) reconcileArchivedAgentHubSession(m *agentManager, client
 		if record.CompletionPending {
 			rt.recordTurnCompletion(session)
 		}
-		if err := retireStoredGeneration(rt, rt.snapshotGeneration(), "agenthub_archived"); err != nil {
+		if err := retireStoredGeneration(rt, record, cmp.Or(record.RetireReason, "agenthub_archived")); err != nil {
 			rt.addPUANotice(m, "warning", "generation/retire", "Persist archived generation manifest: "+err.Error())
 		}
 		return
@@ -166,7 +167,7 @@ func (rt *agentRuntime) reconcileArchivedAgentHubSession(m *agentManager, client
 	// generation.
 	rt.prepareTurnCompletion(session)
 	rt.recordTurnCompletionHistory(session, history, latestCursor)
-	if err := retireStoredGeneration(rt, rt.snapshotGeneration(), "agenthub_archived"); err != nil {
+	if err := retireStoredGeneration(rt, record, cmp.Or(record.RetireReason, "agenthub_archived")); err != nil {
 		rt.addPUANotice(m, "warning", "generation/retire", "Persist archived generation manifest: "+err.Error())
 	}
 }

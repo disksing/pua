@@ -28,22 +28,26 @@ import (
 // generation. ID is an implementation key only; resource APIs address
 // records by GenerationID.
 type generationRecord struct {
-	RuntimeChannel     string `json:"runtimeChannel,omitempty"`
-	ChatToken          string `json:"chatToken,omitempty"`
-	OwnerResourceID    string `json:"ownerResourceId,omitempty"`
-	ChatEpoch          uint64 `json:"chatEpoch,omitempty"`
-	ID                 string `json:"id"`
-	WorkspaceID        string `json:"workspaceId"`
-	ResourceID         string `json:"resourceId,omitempty"`
-	Generation         int    `json:"generation,omitempty"`
-	GenerationID       string `json:"generationId,omitempty"`
-	SourceInstanceID   string `json:"sourceInstanceId,omitempty"`
-	BindingKind        string `json:"bindingKind,omitempty"`
-	BindingName        string `json:"bindingName,omitempty"`
-	ProfileRevision    string `json:"profileRevision,omitempty"`
-	ResolvedProfile    string `json:"resolvedProfile,omitempty"`
-	AgentConfigError   string `json:"agentConfigError,omitempty"`
-	ReplacementPending bool   `json:"replacementPending,omitempty"`
+	StartMessageID     string   `json:"profileStartMessageId,omitempty"`
+	StartFailureProof  string   `json:"profileStartFailure,omitempty"`
+	ProfileCandidates  []string `json:"profileCandidates,omitempty"`
+	SelectionReason    string   `json:"selectionReason,omitempty"`
+	RuntimeChannel     string   `json:"runtimeChannel,omitempty"`
+	ChatToken          string   `json:"chatToken,omitempty"`
+	OwnerResourceID    string   `json:"ownerResourceId,omitempty"`
+	ChatEpoch          uint64   `json:"chatEpoch,omitempty"`
+	ID                 string   `json:"id"`
+	WorkspaceID        string   `json:"workspaceId"`
+	ResourceID         string   `json:"resourceId,omitempty"`
+	Generation         int      `json:"generation,omitempty"`
+	GenerationID       string   `json:"generationId,omitempty"`
+	SourceInstanceID   string   `json:"sourceInstanceId,omitempty"`
+	BindingKind        string   `json:"bindingKind,omitempty"`
+	BindingName        string   `json:"bindingName,omitempty"`
+	ProfileRevision    string   `json:"profileRevision,omitempty"`
+	ResolvedProfile    string   `json:"resolvedProfile,omitempty"`
+	AgentConfigError   string   `json:"agentConfigError,omitempty"`
+	ReplacementPending bool     `json:"replacementPending,omitempty"`
 	// ManualStopRequested distinguishes an explicit user request from
 	// binding-driven replacement. A later message creates the successor lazily.
 	ManualStopRequested  bool   `json:"manualStopRequested,omitempty"`
@@ -207,6 +211,7 @@ type agentRuntime struct {
 }
 
 type agentManager struct {
+	profileCooldownMu     sync.Mutex
 	chatHistoryCache      chatHistoryCache
 	server                *server
 	mu                    sync.Mutex
@@ -684,7 +689,13 @@ func (rt *agentRuntime) recordTurnCompletionHistory(session agentHubSession, his
 	if sessionID == "" {
 		return
 	}
-	previous := rt.snapshotGeneration().CompletionMarker
+	before := rt.snapshotGeneration()
+	if before.AgentHubSessionID == sessionID && rt.manager != nil {
+		if err := rt.manager.observeProfileFailures(rt.workspace, before, history); err != nil {
+			return
+		}
+	}
+	previous := before.CompletionMarker
 	updated, _ := rt.mutateGeneration(func(record *generationRecord) {
 		if strings.TrimSpace(record.AgentHubSessionID) != sessionID {
 			return
@@ -805,6 +816,7 @@ func (rt *agentRuntime) mutateRuntime(mutate func(*agentRuntime)) (generationRec
 
 func cloneGenerationRecord(record generationRecord) generationRecord {
 	cloned := record
+	cloned.ProfileCandidates = append([]string(nil), record.ProfileCandidates...)
 	if record.LifecycleReceipt != nil {
 		receipt := *record.LifecycleReceipt
 		cloned.LifecycleReceipt = &receipt

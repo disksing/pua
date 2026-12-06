@@ -266,8 +266,10 @@ func validateMessageReference(name, value string) error {
 // Provider-native completion payloads remain available on their preceding
 // diagnostic event and are never copied into this public payload.
 type TurnTerminalEventData struct {
-	Error  string `json:"error,omitempty"`
-	Reason string `json:"reason,omitempty"`
+	FailureKind string `json:"failureKind,omitempty"`
+	RetryAt     string `json:"retryAt,omitempty"`
+	Error       string `json:"error,omitempty"`
+	Reason      string `json:"reason,omitempty"`
 }
 
 type Session struct {

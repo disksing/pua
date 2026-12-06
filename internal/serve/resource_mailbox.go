@@ -93,6 +93,8 @@ type providerMessageContext struct {
 // accepted the stable message id and assumed its at-least-once responsibility;
 // it does not mean the resulting Turn has completed.
 type resourceMailboxMessage struct {
+	FailedProfileAgents       []string                     `json:"failedProfileAgents,omitempty"`
+	ProviderBusy              bool                         `json:"providerBusy,omitempty"`
 	ID                        string                       `json:"id"`
 	Sequence                  uint64                       `json:"sequence"`
 	ResourceID                string                       `json:"resourceId"`
@@ -209,22 +211,25 @@ type resourceSessionStatus struct {
 }
 
 type resourceStatusResponse struct {
-	ResourceID      string                    `json:"resourceId"`
-	SessionState    string                    `json:"sessionState"`
-	Exists          bool                      `json:"exists"`
-	Archived        bool                      `json:"archived"`
-	AcceptsMessages bool                      `json:"acceptsMessages"`
-	Binding         app.AgentBinding          `json:"binding"`
-	ResolvedAgent   string                    `json:"resolvedAgent,omitempty"`
-	ResolvedProfile string                    `json:"resolvedProfile,omitempty"`
-	ConfigError     string                    `json:"configError,omitempty"`
-	Generation      *resourceGenerationStatus `json:"generation,omitempty"`
-	Session         *resourceSessionStatus    `json:"session,omitempty"`
-	Messages        resourceMailboxCounts     `json:"messages"`
-	WaitingMessages []resourceMessageResponse `json:"waitingMessages"`
-	CanSteerWaiting bool                      `json:"canSteerWaiting"`
-	LastError       string                    `json:"lastError,omitempty"`
-	LastErrorCode   string                    `json:"lastErrorCode,omitempty"`
+	ProfileCandidates []string                   `json:"profileCandidates,omitempty"`
+	ProfileCooldowns  map[string]profileCooldown `json:"profileCooldowns,omitempty"`
+	SelectionReason   string                     `json:"selectionReason,omitempty"`
+	ResourceID        string                     `json:"resourceId"`
+	SessionState      string                     `json:"sessionState"`
+	Exists            bool                       `json:"exists"`
+	Archived          bool                       `json:"archived"`
+	AcceptsMessages   bool                       `json:"acceptsMessages"`
+	Binding           app.AgentBinding           `json:"binding"`
+	ResolvedAgent     string                     `json:"resolvedAgent,omitempty"`
+	ResolvedProfile   string                     `json:"resolvedProfile,omitempty"`
+	ConfigError       string                     `json:"configError,omitempty"`
+	Generation        *resourceGenerationStatus  `json:"generation,omitempty"`
+	Session           *resourceSessionStatus     `json:"session,omitempty"`
+	Messages          resourceMailboxCounts      `json:"messages"`
+	WaitingMessages   []resourceMessageResponse  `json:"waitingMessages"`
+	CanSteerWaiting   bool                       `json:"canSteerWaiting"`
+	LastError         string                     `json:"lastError,omitempty"`
+	LastErrorCode     string                     `json:"lastErrorCode,omitempty"`
 }
 
 type resourceMessageRequest struct {
@@ -330,6 +335,7 @@ func normalizeResourceMessageRole(role string) (string, error) {
 
 func cloneMailboxMessage(message resourceMailboxMessage) resourceMailboxMessage {
 	cloned := message
+	cloned.FailedProfileAgents = append([]string(nil), message.FailedProfileAgents...)
 	if message.Handling != nil {
 		handling := *message.Handling
 		cloned.Handling = &handling
@@ -721,6 +727,10 @@ func (m *agentManager) resourceStatus(ctx context.Context, workspace serveWorksp
 	unavailableReason := ""
 	if cfgErr == nil {
 		resolved, resolveErr := m.resolveResourceAgent(workspace, resourceID, cfg)
+		if resolveErr == nil {
+			resolveErr = m.selectProfileAgent(ctx, workspace, client, &resolved, nil)
+		}
+		status.ProfileCandidates, status.ProfileCooldowns, status.SelectionReason = resolved.Candidates, resolved.Cooldowns, resolved.SelectionReason
 		status.ResolvedAgent = resolved.AgentName
 		status.ResolvedProfile = resolved.ResolvedProfile
 		status.ConfigError = resolved.ConfigError
@@ -756,6 +766,14 @@ func (m *agentManager) resourceStatus(ctx context.Context, workspace serveWorksp
 		ResumeLastError:    record.ResumeLastError,
 		TurnNumber:         record.TurnNumber,
 		AgentHubSessionID:  record.AgentHubSessionID,
+	}
+	if pending, ok := selectPendingMailboxMessage(mailbox, resourceID); ok && pending.GenerationID == record.GenerationID && len(record.ProfileCandidates) > 1 {
+		switch {
+		case pending.Status == resourceMessageDelivering:
+			status.SelectionReason = "waiting for delivery confirmation from " + record.AgentHubAgentName
+		case pending.ProviderBusy:
+			status.SelectionReason = "waiting for busy provider " + record.AgentHubAgentName
+		}
 	}
 	if strings.TrimSpace(record.AgentHubSessionID) == "" || cfgErr != nil {
 		status.SessionState = publicSessionState(archived, unavailableReason, status.Generation, nil, terminalRuntimeError)
@@ -1016,6 +1034,10 @@ func (m *agentManager) ensureRuntime(workspace serveWorkspace, record generation
 }
 
 func (m *agentManager) ensureMailboxGeneration(ctx context.Context, workspace serveWorkspace, resourceID string) (generationRecord, *agentRuntime, *agentHubClient, error) {
+	return m.ensureGenerationForInput(ctx, workspace, resourceID, resourceMailboxMessage{})
+}
+
+func (m *agentManager) ensureGenerationForInput(ctx context.Context, workspace serveWorkspace, resourceID string, input resourceMailboxMessage) (generationRecord, *agentRuntime, *agentHubClient, error) {
 	if record, found, err := currentResourceGeneration(workspace.Path, resourceID); err != nil {
 		return generationRecord{}, nil, nil, err
 	} else if found {
@@ -1046,7 +1068,10 @@ func (m *agentManager) ensureMailboxGeneration(ctx context.Context, workspace se
 	if err != nil {
 		return generationRecord{}, nil, client, &resourceAPIError{Code: "binding_unavailable", Message: err.Error()}
 	}
-	if err == nil {
+	if len(resolved.Candidates) > 1 {
+		resolved.StartMessageID = input.ID
+		err = m.selectProfileAgent(ctx, workspace, client, &resolved, input.FailedProfileAgents)
+	} else {
 		resolved.AgentName, err = validateAgentHubGenerationAgent(ctx, client, resolved.AgentName)
 	}
 	if err != nil {
@@ -1329,7 +1354,9 @@ func (m *agentManager) reconcileResourceMailboxLocked(ctx context.Context, works
 		var record generationRecord
 		var rt *agentRuntime
 		var client *agentHubClient
-		if message.GenerationID != "" && (message.Status == resourceMessageDelivering || message.Status == resourceMessageInterrupting) {
+		retryingBusy := message.Status == resourceMessageQueued && message.ProviderBusy
+		boundDelivery := message.GenerationID != "" && (message.Status == resourceMessageDelivering || message.Status == resourceMessageInterrupting || retryingBusy)
+		if boundDelivery {
 			associated, associatedFound, associatedErr := currentGenerationRecordByID(workspace.Path, resourceID, message.GenerationID)
 			if associatedErr != nil {
 				return associatedErr
@@ -1344,7 +1371,7 @@ func (m *agentManager) reconcileResourceMailboxLocked(ctx context.Context, works
 			}
 		}
 		if rt == nil {
-			if message.GenerationID != "" && (message.Status == resourceMessageDelivering || message.Status == resourceMessageInterrupting) {
+			if boundDelivery {
 				now := time.Now().Format(time.RFC3339Nano)
 				if _, err := updateMailboxMessage(workspace.Path, message.ID, func(current *resourceMailboxMessage) {
 					current.Status = resourceMessageDeliveryUnknown
@@ -1357,9 +1384,18 @@ func (m *agentManager) reconcileResourceMailboxLocked(ctx context.Context, works
 				}
 				continue
 			}
-			record, rt, client, err = m.ensureMailboxGeneration(ctx, workspace, resourceID)
+			record, rt, client, err = m.ensureGenerationForInput(ctx, workspace, resourceID, message)
 			if err != nil {
 				recordMailboxFailure(workspace.Path, message.ID, err)
+				if record.StartFailureProof != "" {
+					continue
+				}
+				if resourceDeliveryErrorCode(err) == "profile_cooling_down" {
+					return nil
+				}
+				if record.GenerationID != "" && len(record.ProfileCandidates) > 1 {
+					return err
+				}
 				exhausted, stateErr := m.recordTaskStartFailure(ctx, workspace, message, err)
 				if stateErr != nil {
 					return stateErr
@@ -1369,6 +1405,15 @@ func (m *agentManager) reconcileResourceMailboxLocked(ctx context.Context, works
 				}
 				return err
 			}
+		}
+		if record.StartFailureProof != "" {
+			if err := m.finishFailedProfileStart(ctx, workspace, record, rt, client); err != nil {
+				return err
+			}
+			continue
+		}
+		if len(record.ProfileCandidates) > 1 && record.AgentHubSessionID == "" {
+			return nil
 		}
 		// Replacement/archive owns the old generation until its terminal
 		// sequence completes. Idle sleep is different: the stopped current
@@ -1412,6 +1457,13 @@ func (m *agentManager) reconcileResourceMailboxLocked(ctx context.Context, works
 		if !agentHubSessionExactlyMatchesGeneration(cfg, record, session) {
 			if retireErr := m.retireUnresumableGenerationLocked(ctx, rt, client, fmt.Errorf("AgentHub Session %s source does not match generation %s", session.ID, record.GenerationID)); retireErr != nil {
 				return retireErr
+			}
+			continue
+		}
+		if record.StartMessageID == message.ID && message.Status == resourceMessageQueued && message.AttemptCount == 0 &&
+			session.State == "stopped" && session.StopReason == "startup_error" && session.CurrentTurnID == "" && session.LastActivityTurnID == "" {
+			if _, err = rt.mutateGeneration(func(current *generationRecord) { current.StartFailureProof = "provider_start_failed" }); err != nil {
+				return err
 			}
 			continue
 		}
@@ -1478,10 +1530,10 @@ func (m *agentManager) reconcileResourceMailboxLocked(ctx context.Context, works
 		if workFile.advisoryBarrier() && message.RequestedMode != resourceMessageModeInterrupt {
 			return nil
 		}
-		startsNewTurn := message.Status == resourceMessageQueued && !active &&
+		startsNewTurn := message.Status == resourceMessageQueued && !active && !retryingBusy &&
 			(!message.ModeFrozen || message.ActualMode != resourceMessageModeSteer)
 		if startsNewTurn {
-			replaced, prepareErr := m.prepareResourceGenerationForNewTurnLocked(ctx, workspace, record, session, rt, client)
+			replaced, prepareErr := m.prepareResourceGenerationForNewTurnLocked(ctx, workspace, record, session, rt, client, message.FailedProfileAgents)
 			if prepareErr != nil {
 				recordMailboxFailure(workspace.Path, message.ID, prepareErr)
 				return prepareErr
@@ -1704,6 +1756,7 @@ func (m *agentManager) reconcileResourceMailboxLocked(ctx context.Context, works
 		}
 		message, err = updateMailboxMessage(workspace.Path, message.ID, func(current *resourceMailboxMessage) {
 			current.Status = resourceMessageDelivering
+			current.ProviderBusy = false
 			current.GenerationID = record.GenerationID
 			current.AgentHubSessionID = session.ID
 			current.TurnID = ""
@@ -1740,6 +1793,8 @@ func (m *agentManager) reconcileResourceMailboxLocked(ctx context.Context, works
 			if isConflict && deliveryAPIError.Code == "provider_busy" {
 				_, err := updateMailboxMessage(workspace.Path, message.ID, func(current *resourceMailboxMessage) {
 					current.Status = resourceMessageQueued
+					current.ProviderBusy = true
+					current.LastErrorCode = "provider_busy"
 				})
 				return err
 			}

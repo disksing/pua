@@ -20,6 +20,8 @@ type historyBinding struct {
 }
 
 type historyGeneration struct {
+	SelectionReason    string         `json:"selectionReason,omitempty"`
+	RetireReason       string         `json:"retireReason,omitempty"`
 	Generation         int            `json:"generation"`
 	GenerationID       string         `json:"generationId"`
 	Title              string         `json:"title"`
@@ -277,6 +279,8 @@ func writeHistoryGeneration(output *bytes.Buffer, generation historyGeneration, 
 	}
 	writeOptionalHistoryField(output, indent+"  Resolved profile", generation.ResolvedProfile)
 	writeOptionalHistoryField(output, indent+"  Agent", generation.AgentName)
+	writeOptionalHistoryField(output, indent+"  Agent selection", generation.SelectionReason)
+	writeOptionalHistoryField(output, indent+"  Retired because", generation.RetireReason)
 	writeOptionalHistoryField(output, indent+"  Created", generation.CreatedAt)
 	writeOptionalHistoryField(output, indent+"  Updated", generation.UpdatedAt)
 	writeOptionalHistoryField(output, indent+"  AgentHub session", generation.AgentHubSessionID)

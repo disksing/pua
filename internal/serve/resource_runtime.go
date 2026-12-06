@@ -13,6 +13,10 @@ import (
 )
 
 type resolvedResourceAgent struct {
+	StartMessageID  string
+	Candidates      []string
+	SelectionReason string
+	Cooldowns       map[string]profileCooldown
 	Binding         app.AgentBinding
 	AgentName       string
 	ProfileRevision string
@@ -115,7 +119,12 @@ func (m *agentManager) resolveResourceAgent(workspace serveWorkspace, resourceID
 				resolved.ConfigError = fmt.Sprintf("Agent Profile %q cannot be resolved; using fallback Profile %q", requested, resolved.ResolvedProfile)
 			}
 		}
-		digest := sha256.Sum256([]byte(requested + "\x00" + resolved.ResolvedProfile + "\x00" + resolved.AgentName + "\x00" + resolved.ConfigError))
+		target := resolved.AgentName
+		if route, ok := findAgentProfileRoute(cfg.AgentProfiles, resolved.ResolvedProfile); ok && len(route.AgentNames) > 1 {
+			resolved.Candidates = route.AgentNames
+			target = strings.Join(route.AgentNames, "\x00")
+		}
+		digest := sha256.Sum256([]byte(requested + "\x00" + resolved.ResolvedProfile + "\x00" + target + "\x00" + resolved.ConfigError))
 		resolved.ProfileRevision = hex.EncodeToString(digest[:8])
 	default:
 		return resolvedResourceAgent{}, fmt.Errorf("unsupported resource agent binding kind %q", binding.Kind)
@@ -259,17 +268,18 @@ func (m *agentManager) createResourceGeneration(ctx context.Context, workspace s
 	now := time.Now().Format(time.RFC3339Nano)
 	providerID, providerName, model := snapshotAgentHubAgent(ctx, client, resolved.AgentName)
 	record := generationRecord{
-		RuntimeChannel:     "internal",
-		ID:                 newGenerationRecordID(),
-		WorkspaceID:        workspace.ID,
-		ResourceID:         strings.TrimSpace(resourceID),
-		Generation:         generation,
-		GenerationID:       "gen-" + newGenerationRecordID(),
-		SourceInstanceID:   resolved.InstanceID,
-		BindingKind:        resolved.Binding.Kind,
-		BindingName:        resolved.Binding.Name,
-		ProfileRevision:    resolved.ProfileRevision,
-		ResolvedProfile:    resolved.ResolvedProfile,
+		RuntimeChannel:    "internal",
+		ID:                newGenerationRecordID(),
+		WorkspaceID:       workspace.ID,
+		ResourceID:        strings.TrimSpace(resourceID),
+		Generation:        generation,
+		GenerationID:      "gen-" + newGenerationRecordID(),
+		SourceInstanceID:  resolved.InstanceID,
+		BindingKind:       resolved.Binding.Kind,
+		BindingName:       resolved.Binding.Name,
+		ProfileRevision:   resolved.ProfileRevision,
+		ResolvedProfile:   resolved.ResolvedProfile,
+		ProfileCandidates: resolved.Candidates, SelectionReason: resolved.SelectionReason, StartMessageID: resolved.StartMessageID,
 		AgentConfigError:   resolved.ConfigError,
 		AgentHubAgentName:  resolved.AgentName,
 		AgentHubProviderID: providerID, AgentHubProviderName: providerName, AgentHubModel: model,
@@ -317,6 +327,11 @@ func (m *agentManager) createResourceGeneration(ctx context.Context, workspace s
 		Source: &source, IdempotencyKey: record.GenerationID, LaunchEnvironment: launchEnvironment,
 	})
 	if err != nil {
+		if provenInvalidProfileAgent(err) && record.StartMessageID != "" {
+			if _, persistErr := rt.mutateGeneration(func(current *generationRecord) { current.StartFailureProof = "invalid_agent" }); persistErr != nil {
+				return rt.snapshotGeneration(), persistErr
+			}
+		}
 		rt.setRecoveryError(m, err)
 		return rt.snapshotGeneration(), err
 	}
@@ -361,6 +376,9 @@ func (m *agentManager) resourceBindingChangedLocked(ctx context.Context, workspa
 		return err
 	}
 	resolved, err := m.resolveResourceAgent(workspace, resourceID, cfg)
+	if err == nil {
+		err = m.selectProfileAgent(ctx, workspace, client, &resolved, nil)
+	}
 	if err != nil {
 		rt := m.runtimeByID(record.ID)
 		if rt == nil {
@@ -389,6 +407,7 @@ func (m *agentManager) resourceBindingChangedLocked(ctx context.Context, workspa
 			record.BindingKind = resolved.Binding.Kind
 			record.BindingName = resolved.Binding.Name
 			record.ProfileRevision = resolved.ProfileRevision
+			record.ProfileCandidates = resolved.Candidates
 			record.ResolvedProfile = resolved.ResolvedProfile
 			record.AgentConfigError = resolved.ConfigError
 			record.UpdatedAt = time.Now().Format(time.RFC3339Nano)
@@ -427,7 +446,16 @@ func (m *agentManager) resourceBindingChangedLocked(ctx context.Context, workspa
 // runs before Profile resolution so simultaneous changes produce one successor,
 // whose creation resolves the latest Profile. The caller owns the resource
 // controller and must stop mailbox delivery when replaced is true.
-func (m *agentManager) prepareResourceGenerationForNewTurnLocked(ctx context.Context, workspace serveWorkspace, record generationRecord, session agentHubSession, rt *agentRuntime, client *agentHubClient) (replaced bool, err error) {
+func (m *agentManager) prepareResourceGenerationForNewTurnLocked(ctx context.Context, workspace serveWorkspace, record generationRecord, session agentHubSession, rt *agentRuntime, client *agentHubClient, failedCandidates []string) (replaced bool, err error) {
+	if len(record.ProfileCandidates) > 1 && record.CompletionCursor < session.LastEventID {
+		if rt == nil {
+			return false, errors.New("resource generation runtime is unavailable")
+		}
+		rt.recordTurnCompletion(session)
+		if rt.snapshotGeneration().CompletionCursor < session.LastEventID {
+			return false, errors.New("waiting for AgentHub terminal history before routing")
+		}
+	}
 	replaced, err = m.prepareGenerationPolicyForNewTurnLocked(ctx, workspace, record, session, rt, client)
 	if err != nil || replaced {
 		return replaced, err
@@ -437,6 +465,11 @@ func (m *agentManager) prepareResourceGenerationForNewTurnLocked(ctx context.Con
 		return false, err
 	}
 	resolved, resolveErr := m.resolveResourceAgent(workspace, record.ResourceID, cfg)
+	if resolveErr == nil && len(resolved.Candidates) > 1 {
+		if selectErr := m.selectProfileAgent(ctx, workspace, client, &resolved, failedCandidates); selectErr != nil {
+			return false, selectErr
+		}
+	}
 	if resolveErr != nil {
 		if rt != nil {
 			_, persistErr := rt.mutateGeneration(func(current *generationRecord) {
@@ -463,6 +496,7 @@ func (m *agentManager) prepareResourceGenerationForNewTurnLocked(ctx context.Con
 			current.BindingKind = resolved.Binding.Kind
 			current.BindingName = resolved.Binding.Name
 			current.ProfileRevision = resolved.ProfileRevision
+			current.ProfileCandidates = resolved.Candidates
 			current.ResolvedProfile = resolved.ResolvedProfile
 			current.AgentConfigError = resolved.ConfigError
 			current.UpdatedAt = time.Now().Format(time.RFC3339Nano)
@@ -474,6 +508,18 @@ func (m *agentManager) prepareResourceGenerationForNewTurnLocked(ctx context.Con
 	}
 	if _, err := rt.mutateGeneration(func(current *generationRecord) {
 		current.ReplacementPending = true
+		if len(resolved.Candidates) > 1 {
+			switch {
+			case record.ProfileRevision != resolved.ProfileRevision:
+				current.RetireReason = "profile_priority_changed"
+			case resolved.Cooldowns[strings.ToLower(record.AgentHubAgentName)].Until.After(m.resourceNow()):
+				current.RetireReason = "profile_agent_cooling_down"
+			case resolved.Cooldowns[strings.ToLower(resolved.AgentName)].Evidence != "":
+				current.RetireReason = "profile_cooldown_expired"
+			default:
+				current.RetireReason = "profile_availability_changed"
+			}
+		}
 		current.ResolvedProfile = resolved.ResolvedProfile
 		current.AgentConfigError = resolved.ConfigError
 		current.UpdatedAt = time.Now().Format(time.RFC3339Nano)
@@ -744,6 +790,12 @@ func (m *agentManager) retireResourceGenerationLocked(ctx context.Context, rt *a
 		return
 	}
 	resolved, err := m.resolveResourceAgent(rt.workspace, updated.ResourceID, cfg)
+	if err == nil && len(resolved.Candidates) > 1 {
+		if err := m.reconcileResourceMailboxLocked(ctx, rt.workspace, updated.ResourceID); err != nil {
+			rt.addPUANotice(m, "warning", "resource/replacement", err.Error())
+		}
+		return
+	}
 	if err == nil {
 		resolved.AgentName, err = validateAgentHubGenerationAgent(ctx, replacementClient, resolved.AgentName)
 	}

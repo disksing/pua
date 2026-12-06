@@ -35,6 +35,8 @@ type resourceHistoryReference struct {
 }
 
 type resourceHistoryGeneration struct {
+	SelectionReason    string              `json:"selectionReason,omitempty"`
+	RetireReason       string              `json:"retireReason,omitempty"`
 	Generation         int                 `json:"generation"`
 	GenerationID       string              `json:"generationId"`
 	Title              string              `json:"title"`
@@ -229,6 +231,7 @@ func historyGeneration(record generationRecord) resourceHistoryGeneration {
 		Generation: record.Generation, GenerationID: record.GenerationID, Title: record.Title,
 		Binding:         app.AgentBinding{Kind: record.BindingKind, Name: record.BindingName},
 		ResolvedProfile: record.ResolvedProfile, AgentName: record.AgentHubAgentName,
+		SelectionReason: record.SelectionReason, RetireReason: record.RetireReason,
 		Provider: record.AgentHubProviderName, ProviderID: record.AgentHubProviderID, Model: record.AgentHubModel,
 		Status: record.Status, CreatedAt: record.CreatedAt, UpdatedAt: record.UpdatedAt,
 		AgentHubSessionID: record.AgentHubSessionID, ReplacementPending: record.ReplacementPending,

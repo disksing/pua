@@ -28,8 +28,9 @@ type DoctorAgent struct {
 
 // DoctorProfile describes one PUA Profile and its configured Agent target.
 type DoctorProfile struct {
-	Key       string `json:"key"`
-	AgentName string `json:"agentName"`
+	AgentNames []string `json:"agentNames,omitempty"`
+	Key        string   `json:"key"`
+	AgentName  string   `json:"agentName"`
 }
 
 // DoctorBindingCatalog is nil when dependency checks could not be completed.
@@ -433,12 +434,18 @@ func (s *doctorScanner) scanBindings() {
 			s.checkAgentTarget(agents, binding.Name, ref, "agent_binding_target_missing")
 		case "profile":
 			profile, ok := profiles[strings.ToLower(binding.Name)]
-			if !ok || strings.TrimSpace(profile.AgentName) == "" {
+			if !ok || (strings.TrimSpace(profile.AgentName) == "" && len(profile.AgentNames) == 0) {
 				s.issue(DoctorSeverityWarning, "agent_profile_missing", ref.path, ref.resourceID,
 					fmt.Sprintf("Agent Profile %q cannot be resolved and will use fallback behavior", binding.Name), "Select an existing Profile or Agent binding.")
 				continue
 			}
-			s.checkAgentTarget(agents, profile.AgentName, ref, "agent_profile_target_missing")
+			targets := profile.AgentNames
+			if len(targets) == 0 {
+				targets = []string{profile.AgentName}
+			}
+			for _, target := range targets {
+				s.checkAgentTarget(agents, target, ref, "agent_profile_target_missing")
+			}
 		}
 	}
 }

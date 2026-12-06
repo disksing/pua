@@ -955,9 +955,11 @@ func TestResourceGenerationCreatesLazilyAndRecoversQueuedMessage(t *testing.T) {
 func TestResourceMessageRetryKeepsPersistedSteerAfterUnknownOutcomeAndRestart(t *testing.T) {
 	fake := newRuntimeFakeAgentHub()
 	fake.enforceMessageIDs = true
+	fake.extraAgents = []string{"backup"}
 	hub := httptest.NewServer(fake)
 	defer hub.Close()
-	manager, workspace, _ := newRuntimeTestManager(t, hub.URL)
+	manager, workspace, path := newRuntimeTestManager(t, hub.URL)
+	setRuntimeTestProfiles(t, path, []agentHubProfileRoute{{Key: "default", AgentNames: []string{"fake-agent", "backup"}}})
 
 	cfg, client, err := manager.agentHubRuntimeConfig()
 	if err != nil {
@@ -996,13 +998,14 @@ func TestResourceMessageRetryKeepsPersistedSteerAfterUnknownOutcomeAndRestart(t 
 		t.Fatalf("first delivery mode was not durably frozen as enqueue: %#v", pending)
 	}
 
+	setRuntimeTestProfiles(t, path, []agentHubProfileRoute{{Key: "default", AgentNames: []string{"backup", "fake-agent"}}})
 	restarted := newAgentManager(manager.server)
 	manager.server.agents = restarted
 	if err := restarted.recoverAgentHubGenerations(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	recovered, found, err := mailboxMessageByID(workspace.Path, pending.ID)
-	if err != nil || !found || recovered.Status != resourceMessageDelivered {
+	if err != nil || !found || recovered.Status != resourceMessageDelivered || recovered.AgentHubSessionID != created.AgentHubSessionID {
 		t.Fatalf("restart did not accept the stable retry: found=%v err=%v message=%#v", found, err, recovered)
 	}
 	fake.mu.Lock()

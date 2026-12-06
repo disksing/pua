@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 )
 
@@ -33,11 +34,7 @@ type agentHubServeConfig struct {
 	AgentProfiles      []agentHubProfileRoute `json:"agentProfiles,omitempty"`
 }
 
-type agentHubProfileRoute struct {
-	Key         string `json:"key"`
-	Description string `json:"description,omitempty"`
-	AgentName   string `json:"agentName"`
-}
+type agentHubProfileRoute = agentProfileRoute
 
 func effectiveAgentHubEndpoint(configured string) (string, error) {
 	return normalizeAgentHubEndpoint(configured)
@@ -83,7 +80,7 @@ func normalizeAgentHubConfig(cfg agentHubServeConfig, catalog agentHubCatalog) (
 }
 
 func normalizeAgentHubProfileRoutes(routes []agentHubProfileRoute, catalog agentHubCatalog) ([]agentHubProfileRoute, error) {
-	systemTargets := make(map[string]string, len(systemAgentProfileDefinitions))
+	systemTargets := make(map[string]agentProfileRoute, len(systemAgentProfileDefinitions))
 	for _, route := range routes {
 		key := strings.ToLower(strings.TrimSpace(route.Key))
 		if key == "" {
@@ -91,7 +88,7 @@ func normalizeAgentHubProfileRoutes(routes []agentHubProfileRoute, catalog agent
 		}
 		if isSystemAgentProfileKey(key) {
 			if _, exists := systemTargets[key]; !exists {
-				systemTargets[key] = strings.TrimSpace(route.AgentName)
+				systemTargets[key] = route
 			}
 		}
 	}
@@ -104,19 +101,16 @@ func normalizeAgentHubProfileRoutes(routes []agentHubProfileRoute, catalog agent
 	normalized := make([]agentHubProfileRoute, 0, len(routes)+len(systemAgentProfileDefinitions))
 	seen := make(map[string]bool, len(routes)+len(systemAgentProfileDefinitions))
 	for _, definition := range systemAgentProfileDefinitions {
-		agentName := strings.TrimSpace(systemTargets[definition.Key])
-		if agentName == "" {
-			agentName = fallback
+		route := systemTargets[definition.Key]
+		if strings.TrimSpace(route.AgentName) == "" && route.AgentNames == nil {
+			route.AgentName = fallback
 		}
-		canonicalName, err := canonicalAgentHubAgentName(agentName, catalog.Agents)
+		route, err := normalizeProfileTargets(route, catalog)
 		if err != nil {
 			return nil, fmt.Errorf("system Agent Profile %s: %w", definition.Key, err)
 		}
-		normalized = append(normalized, agentHubProfileRoute{
-			Key:         definition.Key,
-			Description: definition.Description,
-			AgentName:   canonicalName,
-		})
+		route.Key, route.Description = definition.Key, definition.Description
+		normalized = append(normalized, route)
 		seen[definition.Key] = true
 	}
 
@@ -131,41 +125,51 @@ func normalizeAgentHubProfileRoutes(routes []agentHubProfileRoute, catalog agent
 		if seen[key] {
 			return nil, fmt.Errorf("duplicate Agent Profile key: %s", key)
 		}
-		if strings.TrimSpace(route.AgentName) == "" {
+		if strings.TrimSpace(route.AgentName) == "" && route.AgentNames == nil {
 			return nil, fmt.Errorf("Agent Profile %s requires an AgentHub agent", key)
 		}
-		agentName, err := canonicalAgentHubAgentName(route.AgentName, catalog.Agents)
+		route, err := normalizeProfileTargets(route, catalog)
 		if err != nil {
 			return nil, fmt.Errorf("Agent Profile %s: %w", key, err)
 		}
 		seen[key] = true
-		normalized = append(normalized, agentHubProfileRoute{
-			Key:         key,
-			Description: strings.Join(strings.Fields(route.Description), " "),
-			AgentName:   agentName,
-		})
+		route.Key, route.Description = key, strings.Join(strings.Fields(route.Description), " ")
+		normalized = append(normalized, route)
 	}
 	return normalized, nil
 }
 
+func normalizeProfileTargets(route agentProfileRoute, catalog agentHubCatalog) (agentProfileRoute, error) {
+	if route.AgentNames == nil {
+		name, err := canonicalAgentHubAgentName(route.AgentName, catalog.Agents)
+		route.AgentName = name
+		return route, err
+	}
+	if route.AgentName != "" || len(route.AgentNames) == 0 {
+		return route, errors.New("use either agentName or a nonempty agentNames list")
+	}
+	names := make([]string, 0, len(route.AgentNames))
+	seen := make(map[string]bool)
+	for _, candidate := range route.AgentNames {
+		name, err := canonicalAgentHubAgentName(candidate, catalog.Agents)
+		if err != nil {
+			return route, err
+		}
+		if name == "" || seen[strings.ToLower(name)] {
+			return route, fmt.Errorf("empty or duplicate AgentHub candidate %q", name)
+		}
+		seen[strings.ToLower(name)] = true
+		names = append(names, name)
+	}
+	route.AgentNames = names
+	if len(names) == 1 {
+		route.AgentName, route.AgentNames = names[0], nil
+	}
+	return route, nil
+}
+
 func normalizeConfigAgentProfileRoutes(routes []agentProfileRoute) ([]agentProfileRoute, error) {
-	hubRoutes := make([]agentHubProfileRoute, 0, len(routes))
-	for _, route := range routes {
-		hubRoutes = append(hubRoutes, agentHubProfileRoute{
-			Key: route.Key, Description: route.Description, AgentName: route.AgentName,
-		})
-	}
-	normalized, err := normalizeAgentHubProfileRoutes(hubRoutes, agentHubCatalog{})
-	if err != nil {
-		return nil, err
-	}
-	configRoutes := make([]agentProfileRoute, 0, len(normalized))
-	for _, route := range normalized {
-		configRoutes = append(configRoutes, agentProfileRoute{
-			Key: route.Key, Description: route.Description, AgentName: route.AgentName,
-		})
-	}
-	return configRoutes, nil
+	return normalizeAgentHubProfileRoutes(routes, agentHubCatalog{})
 }
 
 func agentProfileRoutesEqual(a, b []agentProfileRoute) bool {
@@ -173,7 +177,7 @@ func agentProfileRoutesEqual(a, b []agentProfileRoute) bool {
 		return false
 	}
 	for index := range a {
-		if a[index] != b[index] {
+		if !reflect.DeepEqual(a[index], b[index]) {
 			return false
 		}
 	}

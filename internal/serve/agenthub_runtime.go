@@ -156,6 +156,10 @@ func (m *agentManager) findOrCreateAgentHubSession(ctx context.Context, client *
 	case 1:
 		return recovered[0], nil
 	case 0:
+		var apiErr *agentHubAPIError
+		if errors.As(createErr, &apiErr) && apiErr.StatusCode == 422 && apiErr.Code == "invalid_agent" {
+			return agentHubSession{}, &invalidProfileAgentError{createErr}
+		}
 		return agentHubSession{}, fmt.Errorf("create AgentHub session: %w", createErr)
 	default:
 		return agentHubSession{}, duplicateAgentHubSourceError(source, recovered)
@@ -560,6 +564,9 @@ func (m *agentManager) recoverAgentHubGeneration(ctx context.Context, cfg config
 }
 
 func (m *agentManager) recoverAgentHubGenerationLocked(ctx context.Context, cfg config, client *agentHubClient, workspace serveWorkspace, record generationRecord, candidates []agentHubSession) error {
+	if record.StartFailureProof != "" {
+		return m.finishFailedProfileStart(ctx, workspace, record, m.ensureRuntime(workspace, record, client), client)
+	}
 	if strings.HasPrefix(record.ResourceID, dialoguePrefix) {
 		// Legacy history remains readable. The poller reclaims any bound
 		// session; startup must never recreate a missing dialogue session.
@@ -621,7 +628,12 @@ func (m *agentManager) recoverAgentHubGenerationLocked(ctx context.Context, cfg 
 		}
 		recovered, createErr := m.findOrCreateAgentHubSession(ctx, client, source, request)
 		if createErr != nil {
-			if isAgentHubIdempotencyConflict(createErr) && record.GenerationID != "" {
+			if provenInvalidProfileAgent(createErr) && record.StartMessageID != "" {
+				rt := m.ensureRuntime(workspace, record, client)
+				_, err := rt.mutateGeneration(func(current *generationRecord) { current.StartFailureProof = "invalid_agent" })
+				return err
+			}
+			if isAgentHubIdempotencyConflict(createErr) && record.GenerationID != "" && len(record.ProfileCandidates) < 2 {
 				rt := m.ensureRuntime(workspace, record, client)
 				return retireGenerationWithoutSession(rt, "session_create_idempotency_conflict: "+createErr.Error())
 			}

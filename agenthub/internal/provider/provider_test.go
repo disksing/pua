@@ -119,6 +119,23 @@ func TestCodexRetryableErrorKeepsTurnOpenAndNormalizesData(t *testing.T) {
 	}
 }
 
+func TestCodexStructuredFailureKind(t *testing.T) {
+	for _, test := range []struct{ info, want string }{
+		{`"usageLimitExceeded"`, "rate_limited"}, {`"serverOverloaded"`, "service_unavailable"},
+		{`"unauthorized"`, "account_unauthorized"}, {`{"httpConnectionFailed":{"httpStatusCode":429}}`, "rate_limited"},
+		{`"contextWindowExceeded"`, ""}, {`{"httpConnectionFailed":{"httpStatusCode":403}}`, ""}, {`"cyberPolicy"`, ""},
+	} {
+		var observed Event
+		adapter := newCodex("unused", Options{Hooks: Hooks{Event: func(event Event) { observed = event }}})
+		adapter.notification("turn/completed", json.RawMessage(`{"turn":{"status":"failed","error":{"codexErrorInfo":`+test.info+`,"message":"HTTP 429","retryAt":"2026-12-07T01:02:03Z"}}}`))
+		data := observed.Data.(map[string]any)
+		kind, _ := data["failureKind"].(string)
+		if !observed.TurnFailed || !observed.TurnDone || kind != test.want || (kind != "" && data["retryAt"] != "2026-12-07T01:02:03Z") {
+			t.Fatalf("%s: %+v", test.info, observed)
+		}
+	}
+}
+
 func TestCodexNonRetryableErrorFailsTurnWithNormalizedMessage(t *testing.T) {
 	var events []Event
 	value := newCodex("unused", Options{Hooks: Hooks{

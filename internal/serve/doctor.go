@@ -174,7 +174,7 @@ func (m *doctorMonitor) bindingCatalog(ctx context.Context, cfg config) (*app.Do
 		Agents:   make([]app.DoctorAgent, 0, len(catalog.Agents)),
 	}
 	for _, profile := range cfg.AgentProfiles {
-		result.Profiles = append(result.Profiles, app.DoctorProfile{Key: profile.Key, AgentName: profile.AgentName})
+		result.Profiles = append(result.Profiles, app.DoctorProfile{Key: profile.Key, AgentName: profile.AgentName, AgentNames: profile.AgentNames})
 	}
 	for _, agent := range catalog.Agents {
 		result.Agents = append(result.Agents, app.DoctorAgent{

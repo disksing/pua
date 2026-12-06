@@ -803,7 +803,7 @@ SemanticEvent {
 | `approval.requested` | `approvalId`, `kind`, `title`, `detail`, `question`, `options[]` |
 | `approval.resolved` | `approvalId`, `decision`, optional `optionId`, `text`, `reason` |
 | `provider.error` | optional `message`, `details`, `reason`, `code`, `retryable` |
-| `turn.started`, `turn.completed`, `turn.failed`, `turn.cancelled` | lifecycle fields such as `error`, `message`, or `reason` when applicable |
+| `turn.started`, `turn.completed`, `turn.failed`, `turn.cancelled` | lifecycle fields such as `error`, `message`, or `reason` when applicable. A failed turn may carry `failureKind` (`rate_limited`, `account_unauthorized`, `service_unavailable`) and an optional RFC 3339 `retryAt` when the adapter has structured upstream evidence. Neither field establishes that replaying the input is safe. |
 | `session.created`, `session.provider`, `session.state`, `session.archived`, `session.agent`, `session.launch-environment` | provider-neutral Session lifecycle fields |
 | `unknown` | `sourceType`, `reason`, optional `code` |
 

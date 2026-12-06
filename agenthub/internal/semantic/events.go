@@ -192,6 +192,11 @@ func canonicalData(eventType string, data map[string]any) map[string]any {
 		for _, field := range []string{"error", "message", "reason"} {
 			putNullableString(result, data, field)
 		}
+		for _, field := range []string{"failureKind", "retryAt"} {
+			if value := stringValue(data[field]); value != "" {
+				result[field] = value
+			}
+		}
 		return result
 	case "turn.cancelled":
 		return selectFields(data, "reason")

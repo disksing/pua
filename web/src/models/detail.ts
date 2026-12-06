@@ -7,6 +7,7 @@ export interface ResourceAgentBindingModel {
 }
 
 export interface ResourceAgentProfileModel {
+  agentNames?: string[];
   key: string;
   description?: string;
   agentName?: string;

@@ -28,9 +28,10 @@ type agentHubConfigJSON struct {
 }
 
 type agentProfileJSON struct {
-	Key         string `json:"key"`
-	Description string `json:"description,omitempty"`
-	AgentName   string `json:"agentName"`
+	AgentNames  []string `json:"agentNames,omitempty"`
+	Key         string   `json:"key"`
+	Description string   `json:"description,omitempty"`
+	AgentName   string   `json:"agentName,omitempty"`
 }
 
 type agentHubCatalogJSON struct {
@@ -128,7 +129,11 @@ func printAgentList(result agentListResult) {
 			if description == "" {
 				description = "-"
 			}
-			fmt.Fprintf(os.Stdout, "%s\t%s\t%s\n", profile.Key, profile.AgentName, description)
+			target := profile.AgentName
+			if len(profile.AgentNames) > 0 {
+				target = strings.Join(profile.AgentNames, " > ")
+			}
+			fmt.Fprintf(os.Stdout, "%s\t%s\t%s\n", profile.Key, target, description)
 		}
 		fmt.Fprintln(os.Stdout)
 	}

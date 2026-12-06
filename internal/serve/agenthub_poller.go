@@ -376,6 +376,12 @@ func (m *agentManager) reconcileAgentHubGeneration(ctx context.Context, cfg conf
 }
 
 func (m *agentManager) reconcileAgentHubGenerationLocked(ctx context.Context, cfg config, workspace serveWorkspace, record generationRecord, byExternalID, byID map[string]agentHubSession, client *agentHubClient) {
+	if record.StartFailureProof != "" {
+		if err := m.reconcileResourceMailboxLocked(ctx, workspace, record.ResourceID); err != nil {
+			m.ensureRuntime(workspace, record, client).setRecoveryError(m, err)
+		}
+		return
+	}
 	session, found := byExternalID[sourceLookupKey(generationSourceInstanceID(cfg, record), record.SourceExternalID)]
 	if !found {
 		session, found = byID[strings.TrimSpace(record.AgentHubSessionID)]

@@ -7,20 +7,24 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"strings"
+
+	"github.com/disksing/pua/internal/app"
 )
 
 type agentHubSettingsResponse struct {
-	Mode               string                 `json:"mode"`
-	Config             agentHubServeConfig    `json:"config"`
-	AgentConfig        agentHubSettingsConfig `json:"agentConfig"`
-	ConfiguredEndpoint string                 `json:"configuredEndpoint"`
-	EffectiveEndpoint  string                 `json:"effectiveEndpoint"`
-	Connected          bool                   `json:"connected"`
-	Compatible         bool                   `json:"compatible"`
-	Status             *agentHubStatus        `json:"status,omitempty"`
-	Catalog            agentHubCatalog        `json:"catalog"`
-	Revision           string                 `json:"revision,omitempty"`
-	Error              string                 `json:"error,omitempty"`
+	ProfileCooldowns   map[string]map[string]profileCooldown `json:"profileCooldowns,omitempty"`
+	Mode               string                                `json:"mode"`
+	Config             agentHubServeConfig                   `json:"config"`
+	AgentConfig        agentHubSettingsConfig                `json:"agentConfig"`
+	ConfiguredEndpoint string                                `json:"configuredEndpoint"`
+	EffectiveEndpoint  string                                `json:"effectiveEndpoint"`
+	Connected          bool                                  `json:"connected"`
+	Compatible         bool                                  `json:"compatible"`
+	Status             *agentHubStatus                       `json:"status,omitempty"`
+	Catalog            agentHubCatalog                       `json:"catalog"`
+	Revision           string                                `json:"revision,omitempty"`
+	Error              string                                `json:"error,omitempty"`
 }
 
 type agentHubSettingsConfig struct {
@@ -39,6 +43,13 @@ func (s *server) handleAgentHubSettings(w http.ResponseWriter, r *http.Request) 
 	switch r.Method {
 	case http.MethodGet:
 		response, err := s.readAgentHubSettings(r.Context())
+		if workspaceID := strings.TrimSpace(r.Header.Get("X-PUA-Workspace")); err == nil && workspaceID != "" {
+			var workspace serveWorkspace
+			workspace, err = s.workspace(workspaceID)
+			if err == nil {
+				response.ProfileCooldowns, err = settingsProfileCooldowns(workspace, response.Config.AgentProfiles)
+			}
+		}
 		if err != nil {
 			writeError(w, err, http.StatusInternalServerError)
 			return
@@ -61,6 +72,34 @@ func (s *server) handleAgentHubSettings(w http.ResponseWriter, r *http.Request) 
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+func settingsProfileCooldowns(workspace serveWorkspace, profiles []agentProfileRoute) (map[string]map[string]profileCooldown, error) {
+	result := make(map[string]map[string]profileCooldown)
+	for _, profile := range profiles {
+		if len(profile.AgentNames) < 2 {
+			continue
+		}
+		if workspace.InstanceID == "" {
+			ws, err := app.OpenWorkspace(workspace.Path)
+			if err != nil {
+				return nil, err
+			}
+			config, err := ws.RuntimeConfig()
+			if err != nil {
+				return nil, err
+			}
+			workspace.InstanceID = config.InstanceID
+		}
+		values, err := readProfileCooldowns(profileCooldownPath(workspace, workspace.InstanceID, profile.Key))
+		if err != nil {
+			return nil, err
+		}
+		if len(values) > 0 {
+			result[profile.Key] = values
+		}
+	}
+	return result, nil
 }
 
 func (s *server) readAgentHubSettings(ctx context.Context) (agentHubSettingsResponse, error) {
@@ -176,6 +215,27 @@ func (s *server) saveAgentHubSettings(ctx context.Context, request updateAgentHu
 	if err != nil {
 		return agentHubSettingsResponse{}, fmt.Errorf("validate AgentHub catalog: %w", err)
 	}
+	targetCatalog := catalog
+	if request.Agents != nil {
+		targetCatalog.Agents = make([]agentHubAgent, 0, len(request.Agents))
+		for _, agent := range request.Agents {
+			targetCatalog.Agents = append(targetCatalog.Agents, agentHubAgent{Name: agent.Name, Available: true})
+		}
+	}
+	previous := cfg.AgentProfiles
+	cfg.AgentHubEndpoint, cfg.AgentProfiles = configured, request.AgentProfiles
+	cfg, err = normalizeAgentHubConfig(cfg, targetCatalog)
+	if err != nil {
+		return agentHubSettingsResponse{}, err
+	}
+	for _, route := range cfg.AgentProfiles {
+		old, _ := findAgentProfileRoute(previous, route.Key)
+		for _, name := range route.AgentNames {
+			if !knownProfileTarget(name, old, targetCatalog) {
+				return agentHubSettingsResponse{}, fmt.Errorf("Profile %s: unknown AgentHub agent %q", route.Key, name)
+			}
+		}
+	}
 	var configuredAgentHub agentHubConfiguredConfig
 	if request.AgentProviders != nil || request.Agents != nil {
 		configuredAgentHub, err = client.Config(ctx)
@@ -193,12 +253,6 @@ func (s *server) saveAgentHubSettings(ctx context.Context, request updateAgentHu
 			return agentHubSettingsResponse{}, fmt.Errorf("save AgentHub config: %w", err)
 		}
 	}
-	cfg.AgentHubEndpoint = configured
-	cfg.AgentProfiles = request.AgentProfiles
-	cfg, err = normalizeAgentHubConfig(cfg, catalog)
-	if err != nil {
-		return agentHubSettingsResponse{}, err
-	}
 	if err := writeAgentHubConfigFile(s.config, cfg); err != nil {
 		return agentHubSettingsResponse{}, err
 	}
@@ -214,6 +268,23 @@ func (s *server) saveAgentHubSettings(ctx context.Context, request updateAgentHu
 		Catalog:            catalog,
 		Revision:           s.settingsRevisionOrEmpty(),
 	}, nil
+}
+
+func knownProfileTarget(name string, old agentProfileRoute, catalog agentHubCatalog) bool {
+	if strings.EqualFold(old.AgentName, name) {
+		return true
+	}
+	for _, previous := range old.AgentNames {
+		if strings.EqualFold(previous, name) {
+			return true
+		}
+	}
+	for _, agent := range catalog.Agents {
+		if strings.EqualFold(agent.Name, name) {
+			return true
+		}
+	}
+	return false
 }
 
 func projectAgentHubSettingsConfig(config agentHubConfiguredConfig) agentHubSettingsConfig {

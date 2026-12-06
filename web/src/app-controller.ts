@@ -229,7 +229,7 @@ const createDialogController = createCreateDialogController({
 		controllerState.modalEnter = "create";
 	},
 	agents: () => svelteAgentOptions(),
-	agentProfiles: () => (controllerState.config?.agentProfiles || []).map((profile) => ({ key: profile.key, description: profile.description, agentName: profile.agentName })),
+	agentProfiles: () => controllerState.config?.agentProfiles || [],
 	defaultTaskBinding: (projectId) => {
 		const projectDefault = controllerState.details[projectId]?.taskDefault;
 		if (projectDefault?.name) return projectDefault;
@@ -1262,7 +1262,7 @@ function detailPanelModel(): DetailPanelModel {
 		agentBinding: controllerState.selectedId === "workspace"
 			? controllerState.tree?.agentBinding || { kind: "profile", name: "default" }
 			: findResource(controllerState.selectedId)?.agentBinding || { kind: "profile", name: "default" },
-		agentProfiles: (controllerState.config?.agentProfiles || []).map((profile) => ({ key: profile.key, description: profile.description, agentName: profile.agentName })),
+		agentProfiles: controllerState.config?.agentProfiles || [],
 		agents: svelteAgentOptions(),
 		resolveResourceTitle,
 		onNavigate: (resourceId: string) => openBreadcrumbResource(resourceId).catch((err) => toast(errorMessage(err))),
@@ -1674,7 +1674,7 @@ function renderChatComposer(_options: RenderOptions = {}): void {
 		agentBinding: resourceId === "workspace"
 			? controllerState.tree?.agentBinding || { kind: "profile", name: "default" }
 			: findResource(resourceId)?.agentBinding || { kind: "profile", name: "default" },
-		agentProfiles: (controllerState.config?.agentProfiles || []).map((profile) => ({ key: profile.key, description: profile.description, agentName: profile.agentName })),
+		agentProfiles: controllerState.config?.agentProfiles || [],
 		agents: svelteAgentOptions(),
 		bindingSaving: agentBindingSavingFor === resourceId,
 		onDraft: (text, draftContext) => updateAgentDraftFromSvelte(text, draftContext),
@@ -2087,7 +2087,7 @@ function defaultChatAgentName(): string {
 function configuredAgentProfileName(profiles: AgentProfile[] | undefined, key: string): string {
 	const normalizedKey = String(key || "").trim().toLowerCase();
 	const profile = (profiles || []).find((item) => String(item.key || "").trim().toLowerCase() === normalizedKey);
-	return String(profile?.agentName || "").trim();
+	return String(profile?.agentNames?.[0] || profile?.agentName || "").trim();
 }
 async function openSettings(tab: SettingsModel["initialTab"] = "system"): Promise<void> {
 	return settingsController.open(tab);

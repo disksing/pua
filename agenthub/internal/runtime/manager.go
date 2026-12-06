@@ -790,6 +790,10 @@ func (m *Manager) providerEvent(id string, run *active, event provider.Event) {
 		} else if event.TurnFailed {
 			eventType = session.EventTurnFailed
 			terminal.Error = providerEventMessage(event.Data)
+			if details, ok := event.Data.(map[string]any); ok {
+				terminal.FailureKind, _ = details["failureKind"].(string)
+				terminal.RetryAt, _ = details["retryAt"].(string)
+			}
 			approvalReason = session.StopReasonProviderError
 		}
 		// A canonical turn terminal is also the closure boundary for every

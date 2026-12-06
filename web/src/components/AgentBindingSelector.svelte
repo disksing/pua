@@ -199,9 +199,9 @@
   function profileSelections(): BindingOption[] {
     const options = profiles.map((profile) => ({
       value: { kind: "profile", name: profile.key } as ResourceAgentBindingModel,
-      label: `${profile.key} (current: ${agentLabel(profile.agentName || "")})`,
+      label: `${profile.key} (${profile.agentNames?.map(agentLabel).join(" → ") || `current: ${agentLabel(profile.agentName || "")}`})`,
       primary: profile.key,
-      secondary: agentLabel(profile.agentName || ""),
+      secondary: profile.agentNames?.map(agentLabel).join(" → ") || agentLabel(profile.agentName || ""),
     }));
     if (value.name && value.kind === "profile" && !profiles.some((profile) => normalize(profile.key) === normalize(value.name))) {
       options.unshift({ value, label: `${value.name} (missing profile)`, primary: value.name, secondary: "missing profile" });
@@ -212,7 +212,7 @@
   function agentSelections(): BindingOption[] {
     const options = agents.map((agent) => {
       const routes = profiles
-        .filter((profile) => normalize(profile.agentName || "") === normalize(agent.id))
+        .filter((profile) => (profile.agentNames || [profile.agentName || ""]).some(name => normalize(name) === normalize(agent.id)))
         .map((profile) => profile.key);
       return {
         value: { kind: "agent", name: agent.id } as ResourceAgentBindingModel,

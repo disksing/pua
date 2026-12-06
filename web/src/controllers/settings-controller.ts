@@ -10,6 +10,7 @@ export type SettingsWorkspace = WorkspaceOption;
 export type PUASettingsConfig = WorkspaceConfig;
 
 export interface AgentHubData {
+	profileCooldowns?: SettingsModel["agentHub"]["profileCooldowns"];
 	mode?: string;
 	configuredEndpoint?: string;
 	connected?: boolean;
@@ -146,6 +147,7 @@ export function createSettingsController(dependencies: SettingsControllerDepende
 			system: data.system || null,
 			agentHub: {
 				mode: hub.mode || "embedded",
+				profileCooldowns: hub.profileCooldowns,
 				configuredEndpoint: hub.configuredEndpoint || "http://127.0.0.1:4646/agenthub",
 				connected: Boolean(hub.connected),
 				compatible: Boolean(hub.compatible),
@@ -199,7 +201,7 @@ export function createSettingsController(dependencies: SettingsControllerDepende
 	async function refresh(): Promise<void> {
 		const [base, agentHub, system] = await Promise.all([
 			dependencies.request<PUASettingsConfig>("/api/workspaces"),
-			dependencies.request<AgentHubData>("/api/settings/agenthub"),
+			dependencies.request<AgentHubData>("/api/settings/agenthub", {headers: {"X-PUA-Workspace": dependencies.activeWorkspaceId()}}),
 			dependencies.request<SystemInfo>("/api/settings/system")
 		]);
 		state.data = { ...base, agentHub, system };

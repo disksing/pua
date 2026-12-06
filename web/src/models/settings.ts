@@ -3,7 +3,8 @@ import type { AgentOption, WorkspaceOption } from "./common";
 export interface ProfileDraft {
   key: string;
   description: string;
-  agentName: string;
+  agentName?: string;
+  agentNames?: string[];
 }
 
 export interface NotificationPreferences {
@@ -15,6 +16,7 @@ export interface NotificationPreferences {
 }
 
 export interface AgentHubSettings {
+  profileCooldowns?: Record<string, Record<string, { until: string; reason: string }>>;
   mode?: string;
   configuredEndpoint: string;
   connected: boolean;

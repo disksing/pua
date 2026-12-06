@@ -164,6 +164,8 @@ export interface AgentTurnItem {
 }
 
 export interface ResourceHistoryGeneration {
+  selectionReason?: string;
+  retireReason?: string;
   generation: number;
   generationId: string;
   title: string;

@@ -7,6 +7,7 @@
 
   let {
     agents,
+    hub,
     draft = $bindable(),
     pending = $bindable(),
     onDirty,
@@ -14,6 +15,7 @@
     onToast,
   }: {
     agents: SettingsModel["agents"];
+    hub?: SettingsModel["agentHub"];
     draft: SettingsDraft;
     pending: string;
     onDirty: () => void;
@@ -64,9 +66,31 @@
     expanded = next;
   }
 
-  function updateProfile(index: number, field: keyof ProfileDraft, value: string): void {
+  function updateProfile(index: number, field: "key" | "description", value: string): void {
     draft.profiles[index][field] = value;
     onDirty();
+  }
+
+  function candidates(profile: ProfileDraft): string[] {
+    return profile.agentNames || [profile.agentName || ""];
+  }
+
+  function setCandidates(index: number, names: string[]): void {
+    const profile = draft.profiles[index];
+    const target = names.length === 1 ? { agentName: names[0] } : { agentNames: names };
+    draft.profiles[index] = { key: profile.key, description: profile.description, ...target };
+    onDirty();
+  }
+
+  function moveCandidate(index: number, from: number, to: number): void {
+    const names = [...candidates(draft.profiles[index])];
+    names.splice(to, 0, names.splice(from, 1)[0]);
+    setCandidates(index, names);
+  }
+
+  function cooldown(profile: ProfileDraft, name: string) {
+    const entry = hub?.profileCooldowns?.[normalizedProfileKey(profile)]?.[name.toLowerCase()];
+    return entry && Date.parse(entry.until) > Date.now() ? entry : undefined;
   }
 
   function moveProfile(from: number, to: number): void {
@@ -217,8 +241,8 @@
           >
             <span class="settings-profile-caret" class:open><Icon name="chevron-right" /></span>
             <strong>{profile.key || "Unnamed profile"}</strong>
-            <span class="settings-pill pill-muted" title="{profile.description ? `${profile.description} · ` : ''}{agentLabel(profile.agentName)}">
-              <span class="settings-pill-text">{profile.description ? `${profile.description} · ` : ""}{agentLabel(profile.agentName)}</span>
+            <span class="settings-pill pill-muted" title="{profile.description ? `${profile.description} · ` : ''}{candidates(profile).map(agentLabel).join(' → ')}">
+              <span class="settings-pill-text">{profile.description ? `${profile.description} · ` : ""}{candidates(profile).map(agentLabel).join(" → ")}</span>
             </span>
           </button>
           {#if system}
@@ -228,6 +252,8 @@
           {/if}
         </div>
         {#if open}
+          {@const ordered = candidates(profile)}
+          {@const spare = agents.find(agent => !ordered.includes(agent.id))}
           <div class="settings-profile-card-body" id="settings-profile-{index}-body">
             <label>
               Profile key
@@ -243,7 +269,25 @@
               {#if keyError}<span id="settings-profile-{index}-key-error" class="settings-field-error" role="alert">{keyError}</span>{/if}
             </label>
             <label>Summary<input value={profile.description} disabled={system} aria-label="Summary" oninput={(event) => updateProfile(index, "description", event.currentTarget.value)} /></label>
-            <label>AgentHub Agent<select value={profile.agentName} aria-label="AgentHub Agent" onchange={(event) => updateProfile(index, "agentName", event.currentTarget.value)}>{#each profileAgentOptions(profile.agentName) as agent}<option value={agent.id}>{agent.label}</option>{/each}</select></label>
+            {#each ordered as name, position}
+              <div class="profile-candidate">
+                <label>{position === 0 ? "Primary agent" : `Backup ${position}`}
+                  <select value={name} aria-label={position === 0 ? "AgentHub Agent" : `Backup ${position}`} onchange={(event) => setCandidates(index, ordered.map((item, offset) => offset === position ? event.currentTarget.value : item))}>
+                    {#each profileAgentOptions(name) as agent}<option value={agent.id} disabled={agent.id !== name && ordered.includes(agent.id)}>{agent.label}</option>{/each}
+                  </select>
+                </label>
+                {#if ordered.length > 1}
+                  <button type="button" aria-label={`Move ${name} up`} disabled={position === 0} onclick={() => moveCandidate(index, position, position - 1)}>↑</button>
+                  <button type="button" aria-label={`Move ${name} down`} disabled={position === ordered.length - 1} onclick={() => moveCandidate(index, position, position + 1)}>↓</button>
+                  <button type="button" aria-label={`Remove ${name}`} onclick={() => setCandidates(index, ordered.filter((_, offset) => offset !== position))}>Remove</button>
+                {/if}
+                {#if cooldown(profile, name)}<small>Cooling down until {new Date(cooldown(profile, name)!.until).toLocaleTimeString()}</small>{/if}
+              </div>
+            {/each}
+            {#if ordered.length > 1}
+              <small>Next turn: {ordered.find(name => !cooldown(profile, name) && hub?.agents.some(agent => agent.name === name && agent.available)) || "No available agent"}</small>
+            {/if}
+            <button type="button" disabled={!spare} onclick={() => spare && setCandidates(index, [...ordered, spare.id])}>Add backup agent</button>
           </div>
         {/if}
       </article>

@@ -65,7 +65,7 @@ func runDoctor(args []string) error {
 				Agents:   make([]app.DoctorAgent, 0, len(settings.Catalog.Agents)),
 			}
 			for _, profile := range settings.Config.AgentProfiles {
-				catalog.Profiles = append(catalog.Profiles, app.DoctorProfile{Key: profile.Key, AgentName: profile.AgentName})
+				catalog.Profiles = append(catalog.Profiles, app.DoctorProfile{Key: profile.Key, AgentName: profile.AgentName, AgentNames: profile.AgentNames})
 			}
 			for _, agent := range settings.Catalog.Agents {
 				catalog.Agents = append(catalog.Agents, app.DoctorAgent{

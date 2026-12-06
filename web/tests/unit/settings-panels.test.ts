@@ -393,6 +393,29 @@ describe("settings domain panels", () => {
     expect(names()).toEqual(["Codex", "Review", "Fast"]);
   });
 
+  it("saves a reordered primary and backup in the selected profile", async () => {
+    const current = model({
+      agents: [{id:"codex",label:"Codex",summary:""}, {id:"backup",label:"Backup",summary:""}],
+      onSaveAgentHub: vi.fn(async () => {}),
+    });
+    const target = document.body.appendChild(document.createElement("div"));
+    const component = mount(SettingsPanelHarness, {target, props:{panel:"profiles",model:current,initialDraft:createSettingsDraft(current)}});
+    cleanups.push(() => unmount(component));
+    await tick();
+    target.querySelector<HTMLButtonElement>(".settings-profile-card-toggle")!.click();
+    await tick();
+    const buttons = () => [...target.querySelectorAll<HTMLButtonElement>("button")];
+    buttons().find(button => button.textContent?.includes("Add backup agent"))!.click();
+    await tick();
+    target.querySelector<HTMLButtonElement>('[aria-label="Move backup up"]')!.click();
+    await tick();
+    buttons().find(button => button.textContent?.includes("Save All"))!.click();
+    await tick();
+    const saved = vi.mocked(current.onSaveAgentHub).mock.calls[0]![0].profiles[0]!;
+    expect(saved.agentNames).toEqual(["backup", "codex"]);
+    expect(saved.agentName).toBeUndefined();
+  });
+
   it("enforces system/custom profile rules, unavailable routes, and shared save pending", async () => {
     const save = deferred<void>();
     const current = model({ onSaveAgentHub: vi.fn(() => save.promise) });

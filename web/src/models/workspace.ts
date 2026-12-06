@@ -138,7 +138,8 @@ export interface AgentConfig {
 export interface AgentProfile {
   key: string;
   description: string;
-  agentName: string;
+  agentName?: string;
+  agentNames?: string[];
 }
 
 export interface WorkspaceConfig {

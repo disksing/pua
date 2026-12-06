@@ -151,6 +151,18 @@
   font-weight: 650;
 }
 
+:where([data-component-owner="profiles-settings-panel"]) .profile-candidate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 6px;
+}
+
+:where([data-component-owner="profiles-settings-panel"]) .profile-candidate label {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
 :where([data-component-owner="profiles-settings-panel"]) .settings-profile-card-body input:disabled {
   color: var(--muted-strong);
   background: var(--line-soft);

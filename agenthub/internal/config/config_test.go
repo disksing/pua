@@ -294,6 +294,29 @@ func TestDefaultsCoverBuiltinProviders(t *testing.T) {
 	}
 }
 
+func TestLoadMigratesAntigravityDisplayName(t *testing.T) {
+	for _, name := range []string{"AGY", "My CLI"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			data := `{"version":1,"agentProviders":[{"id":"agy","name":"` + name + `","type":"agy","command":"/custom/agy"}]}`
+			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := Provider{ID: "agy", Type: "agy", Name: name, Command: "/custom/agy"}
+			if name == "AGY" {
+				want.Name = "Antigravity"
+			}
+			if len(cfg.AgentProviders) != 1 || cfg.AgentProviders[0] != want {
+				t.Fatalf("got %+v, want [%+v]", cfg.AgentProviders, want)
+			}
+		})
+	}
+}
+
 func TestLegacyConfigDetectsAGY(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
@@ -324,7 +347,7 @@ func TestLegacyConfigDetectsAGY(t *testing.T) {
 	}
 	t.Setenv("AGENTHUB_AGY_CLI", filepath.Join(root, "missing"))
 	if cfg.Probes()[0].Available {
-		t.Fatal("ignored AGY executable override")
+		t.Fatal("ignored AGENTHUB_AGY_CLI executable override")
 	}
 }
 

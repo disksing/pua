@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-AgentHub 是一个本地 Agent 启动器与 Session 中枢。一个 Go daemon 统一管理本机 Codex、Kimi、Pi/Grok、OpenCode 和 AGY，Web UI 与 CLI 都通过同一套 HTTP API 和 SSE 事件流工作。
+AgentHub 是一个本地 Agent 启动器与 Session 中枢。一个 Go daemon 统一管理本机 Codex、Kimi、Pi/Grok、OpenCode 和 Antigravity，Web UI 与 CLI 都通过同一套 HTTP API 和 SSE 事件流工作。
 
 ## 能力
 
@@ -11,7 +11,7 @@ AgentHub 是一个本地 Agent 启动器与 Session 中枢。一个 Go daemon �
 - 创建 Session 时始终显式选择一个 Agent，没有隐式路由或回退。
 - 真实 Provider Adapter：
   - Codex app-server
-  - AGY / Kimi / OpenCode ACP v1
+  - Antigravity / Kimi / OpenCode ACP v1
   - Pi JSONL RPC，包括 Kimi K3 与 Grok 等模型
 - Session 创建、聊天、steer、interrupt、stop、resume、archive 和 approval。
 - daemon 重启后按需恢复 provider 原生 session/thread。
@@ -141,7 +141,7 @@ Provider 封装一个本地 Agent 运行时或协议；Agent 引用一个 Provid
 
 重命名 Agent 是安全的：当一次配置保存把某个名称替换为唯一一个其余字段完全相同的 Agent 时，daemon 会向每个引用旧名称的活动 Session 追加 `session.agent` 事件，使这些 Session 跟随重命名。歧义重命名（存在多个字段相同的候选）会被拒绝并给出可操作错误；删除 Agent 或重命名到不存在唯一目标时，旧 Session 会以清晰的“unknown agent”错误失败，而不会猜测到其他 Agent。
 
-推荐使用 Web UI 的 **Settings** 界面管理配置。**Providers** 区块刻意保持极简：列出内置 Provider（Codex、Kimi、Grok/Pi、OpenCode、AGY）及其可用性，不提供用户控制的启用/停用开关，也不提供 Provider 增删——只要可执行文件能解析成功，Provider 就可用。启动后 daemon 会自动从 PATH 和常用安装目录探测可执行文件；找到则显示为可用并展示解析出的路径，每行提供内联编辑器修改可执行文件路径，确认时校验路径有效性、无法解析的路径会被拒绝保存（`PUT /v1/config/providers/{id}`）；清空路径则恢复自动探测。**Agents** 区块保留结构化、带校验的表单。所有修改都通过 daemon API 提交，daemon 仍是配置文件的唯一写入者，无需手动编辑 JSON。
+推荐使用 Web UI 的 **Settings** 界面管理配置。**Providers** 区块刻意保持极简：列出内置 Provider（Codex、Kimi、Grok/Pi、OpenCode、Antigravity）及其可用性，不提供用户控制的启用/停用开关，也不提供 Provider 增删——只要可执行文件能解析成功，Provider 就可用。启动后 daemon 会自动从 PATH 和常用安装目录探测可执行文件；找到则显示为可用并展示解析出的路径，每行提供内联编辑器修改可执行文件路径，确认时校验路径有效性、无法解析的路径会被拒绝保存（`PUT /v1/config/providers/{id}`）；清空路径则恢复自动探测。**Agents** 区块保留结构化、带校验的表单。所有修改都通过 daemon API 提交，daemon 仍是配置文件的唯一写入者，无需手动编辑 JSON。
 
 Magpie 默认关闭。在 **Settings → General → Magpie Integration** 配置本机回环地址，点击 **Test connection**，然后启用并保存。daemon 定时取回 Magpie 已缓存的读数，通过 `GET /v1/quota` 提供配额。卡片逐账户显示额度与余额，连接故障时保留上次快照并标记陈旧。如需触发供应商更新，请在 Magpie 的 Usage 页刷新。
 
@@ -171,7 +171,7 @@ Agent 配置还可以携带一个可选的字符串映射 `environment`，可以
 - Kimi：`kimi provider list --json`（已配置的模型注册表，含展示名）。
 - Pi：`--no-session` 模式下的 RPC `get_available_models` 命令（覆盖所有已配置上游；会标记 Pi 默认使用的模型）。
 - OpenCode：`opencode models --verbose`（已配置 Provider 及 OpenCode Zen 免费模型，含展示名）。
-- AGY：`agy models`（每行一个模型，制表符分隔模型 ID 和展示名）。
+- Antigravity：`agy models`（每行一个模型，制表符分隔模型 ID 和展示名）。
 
 `GET /v1/providers/{id}/models` 把各内置 Provider 统一为 `{ "provider": {...}, "models": [{ "id", "label", "default" }] }`，其中 `id` 就是可直接写入 Agent `model` 选项的值。结果按 ID 去重、保持 Provider 原有顺序，带短期缓存（成功 5 分钟、失败 15 秒）与并发去重，并在每次配置变更（整体保存或 Provider 路径修改）时失效。失败按类别区分，便于客户端分别展示：`404 unknown_provider`、`503 provider_unavailable`（CLI 缺失或无法启动）、`504 provider_timeout`、`502 provider_error`（上游或解析失败）；空列表是成功的 `200` 并返回 `"models": []`。该端点是只读的：不创建 Provider Session，也不修改配置。
 

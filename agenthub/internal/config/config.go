@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -208,7 +209,7 @@ func BuiltinProviders() []Provider {
 		{ID: "kimi", Name: "Kimi Code", Type: "kimi"},
 		{ID: "pi", Name: "Pi Coding Agent", Type: "pi"},
 		{ID: "opencode", Name: "OpenCode", Type: "opencode"},
-		{ID: "agy", Name: "AGY", Type: "agy"},
+		{ID: "agy", Name: "Antigravity", Type: "agy"},
 	}
 }
 
@@ -296,8 +297,13 @@ func (c Config) WithDefaults() Config {
 	if c.Magpie == (Magpie{}) {
 		c.Magpie = Defaults().Magpie
 	}
-	for _, provider := range c.AgentProviders {
+	for index, provider := range c.AgentProviders {
 		if provider.ID == "agy" {
+			if provider.Type == "agy" && provider.Name == "AGY" {
+				canonical, _ := BuiltinProvider(provider.ID)
+				c.AgentProviders = slices.Clone(c.AgentProviders)
+				c.AgentProviders[index].Name = canonical.Name
+			}
 			return c
 		}
 	}

@@ -150,7 +150,7 @@ type Options struct {
 
 // InputCapabilities returns the provider-independent input behavior of a
 // built-in provider type. ACP-backed Kimi and OpenCode cannot steer an active
-// prompt; AGY ACP, Codex app-server and Pi RPC can.
+// prompt; Antigravity ACP, Codex app-server and Pi RPC can.
 func InputCapabilities(providerType string) session.InputCapabilities {
 	switch strings.ToLower(strings.TrimSpace(providerType)) {
 	case "codex":

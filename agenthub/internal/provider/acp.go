@@ -26,7 +26,7 @@ type acpSession struct {
 	}
 }
 
-var ErrAGYTurnEnded = errors.New("AGY prompt ended before steer could be delivered")
+var ErrAGYTurnEnded = errors.New("Antigravity prompt ended before steer could be delivered")
 
 type acpSessionResult struct {
 	SessionID     string `json:"sessionId"`

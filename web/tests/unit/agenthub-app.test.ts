@@ -9,7 +9,7 @@ import { TonePlayer } from "../../src/agenthub/companion/audio";
 import { ACTIVITY_LEAD_MS, ACTIVITY_WAVEFORMS, activityPulsesForFrame, activitySessions, activityWaveformIndex, activityWaveformPatchRange, filterQuotaSnapshot, pruneActivityPulses, quotaCycleItems, quotaValue, quotaVisibilityKey, SessionToneAllocator, TERMINAL_TONE_HOLD_MS, waveformSampleY } from "../../src/agenthub/companion/model";
 import { activityPlaybackPlan } from "../../src/agenthub/companion/schedule";
 import { buildProviderRows } from "../../src/agenthub/settings/provider-rows";
-import { normalizeAgentOptions } from "../../src/agenthub/settings/config-model";
+import { normalizeAgentOptions, PROVIDER_TYPES } from "../../src/agenthub/settings/config-model";
 
 describe("AgentHub audit application", () => {
   it("builds an explicit paginated current/archived inventory query", () => {
@@ -29,13 +29,15 @@ describe("AgentHub audit application", () => {
   it("keeps provider rows fixed to the daemon integrations", () => {
     const rows = (buildProviderRows as any)({ agentProviders: [{ id: "codex", name: "Codex", type: "codex" }] }, [{ providerId: "codex", available: true, command: "/bin/codex" }]);
     expect(rows.map((item: any) => item.id)).toEqual(["codex", "kimi", "pi", "opencode", "agy"]);
+    expect(rows).toContainEqual(expect.objectContaining({ id: "agy", name: "Antigravity" }));
+    expect(PROVIDER_TYPES).toContainEqual({ value: "agy", label: "Antigravity" });
     expect(rows[0]).toMatchObject({ available: true, status: "Enabled", tone: "ok", path: "/bin/codex" });
     // A provider missing from the config renders unavailable with an empty
     // command so the row offers the path editor directly.
     expect(rows[1]).toMatchObject({ present: false, available: false, command: "", status: "Unavailable", tone: "danger" });
   });
 
-  it("preserves AGY model IDs and accepts the advertised modes", () => {
+  it("preserves Antigravity model IDs and accepts the advertised modes", () => {
     for (const mode of ["default", "accept-edits", "plan", "auto"]) {
       const options = { mode, model: "gemini-4-neon-high" };
       expect(normalizeAgentOptions("agy", options)).toEqual(options);

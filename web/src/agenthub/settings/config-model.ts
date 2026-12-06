@@ -7,7 +7,7 @@ export const PROVIDER_TYPES = [
   { value: "opencode", label: "OpenCode" },
   { value: "kimi", label: "Kimi Code" },
   { value: "pi", label: "Pi Coding Agent" },
-  { value: "agy", label: "AGY" },
+  { value: "agy", label: "Antigravity" },
 ];
 
 export const SANDBOX_OPTIONS = [

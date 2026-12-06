@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-AgentHub is a local agent launcher and session hub. A single Go daemon manages Codex, Kimi, Pi/Grok, OpenCode, and AGY on your machine, and both the Web UI and the CLI work through the same HTTP API and SSE event stream.
+AgentHub is a local agent launcher and session hub. A single Go daemon manages Codex, Kimi, Pi/Grok, OpenCode, and Antigravity on your machine, and both the Web UI and the CLI work through the same HTTP API and SSE event stream.
 
 ## Capabilities
 
@@ -11,7 +11,7 @@ AgentHub is a local agent launcher and session hub. A single Go daemon manages C
 - Sessions are always created with an explicitly selected agent; there is no implicit routing or fallback.
 - Real provider adapters:
   - Codex app-server
-  - AGY / Kimi / OpenCode ACP v1
+  - Antigravity / Kimi / OpenCode ACP v1
   - Pi JSONL RPC, including models such as Kimi K3 and Grok
 - Session creation, chat, steer, interrupt, stop, resume, archive, and approvals.
 - On-demand recovery of provider-native sessions/threads after a daemon restart.
@@ -202,13 +202,13 @@ Each built-in provider can report the models currently usable on this machine th
 - Kimi: `kimi provider list --json` (the configured model registry, with display names).
 - Pi: the RPC `get_available_models` command in `--no-session` mode (every configured upstream; the model Pi would use by default is flagged).
 - OpenCode: `opencode models --verbose` (configured providers plus OpenCode Zen free models, with display names).
-- AGY: `agy models` (one row per model, with a tab-separated ID and display name).
+- Antigravity: `agy models` (one row per model, with a tab-separated ID and display name).
 
 `GET /v1/providers/{id}/models` normalizes every built-in provider into `{ "provider": {...}, "models": [{ "id", "label", "default" }] }`, where `id` is exactly the value to put into an agent's `model` option. Results are deduplicated, kept in provider order, cached briefly (5 minutes for successes, 15 seconds for failures) with concurrent lookups deduplicated, and the cache is dropped on every configuration change (whole-config save or provider command update). Failures are classified so clients can render them differently: `404 unknown_provider`, `503 provider_unavailable` (CLI missing or not startable), `504 provider_timeout`, and `502 provider_error` (upstream or parse failure); an empty list is a successful `200` with `"models": []`. The endpoint is read-only: it never creates a provider session and never changes configuration.
 
 In the Web settings, the agent **Model** field is a dropdown fed by this endpoint instead of a free-text input: pick the provider first, then choose a model. The empty "Provider default" choice simply omits the `model` option. A previously saved model that is not in the current list is kept as an explicit "saved, not currently listed" option until you pick a replacement, and loading, retry, empty, and unavailable-provider states are shown inline.
 
-The Web UI's **Settings** panel is the recommended way to manage this configuration. The **Providers** section is intentionally minimal: the built-in providers (Codex, Kimi, Grok/Pi, OpenCode, AGY) are listed with their availability. There is no user-controlled enable/disable switch and no provider add/delete — a provider is available whenever its executable resolves. On startup the daemon probes PATH and common install directories; a found executable marks the provider available and displays the resolved path, and each row offers an inline editor for the executable path that validates the entered path on confirm and rejects paths that do not resolve (`PUT /v1/config/providers/{id}`). Clearing the path restores automatic detection. The **Agents** section keeps structured, validated forms. All changes go through the daemon API, which remains the only writer of the config file — no manual JSON editing is required.
+The Web UI's **Settings** panel is the recommended way to manage this configuration. The **Providers** section is intentionally minimal: the built-in providers (Codex, Kimi, Grok/Pi, OpenCode, Antigravity) are listed with their availability. There is no user-controlled enable/disable switch and no provider add/delete — a provider is available whenever its executable resolves. On startup the daemon probes PATH and common install directories; a found executable marks the provider available and displays the resolved path, and each row offers an inline editor for the executable path that validates the entered path on confirm and rejects paths that do not resolve (`PUT /v1/config/providers/{id}`). Clearing the path restores automatic detection. The **Agents** section keeps structured, validated forms. All changes go through the daemon API, which remains the only writer of the config file — no manual JSON editing is required.
 
 In **Settings → General → Magpie Integration**, enter the same-host loopback URL, select **Test connection**, enable Magpie, and save. Magpie starts disabled. The daemon reads Magpie's cached readings and exposes them through `GET /v1/quota`. Each account has its own windows and balances. The refresh interval controls snapshot polling. To refresh vendor readings, use Magpie's Usage page. If Magpie becomes unavailable, Beeper marks the last snapshot stale.
 

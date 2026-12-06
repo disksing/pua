@@ -14,7 +14,7 @@ export const BUILTIN_PROVIDERS = [
   { id: "kimi", name: "Kimi", description: "Kimi Code CLI over the ACP protocol." },
   { id: "pi", name: "Pi", description: "Pi Coding Agent runtime supporting multiple providers over JSON-RPC." },
   { id: "opencode", name: "OpenCode", description: "OpenCode CLI over the ACP protocol." },
-  { id: "agy", name: "AGY", description: "Antigravity CLI over the ACP protocol." },
+  { id: "agy", name: "Antigravity", description: "Antigravity CLI over the ACP protocol." },
 ];
 
 export function isBuiltinProvider(id) {

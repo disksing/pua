@@ -1,7 +1,7 @@
 # AgentHub HTTP API Reference
 
 AgentHub is a local agent launcher and session hub. A single Go daemon manages
-the agents installed on the machine (Codex, Kimi, Pi/Grok, OpenCode, AGY) and
+the agents installed on the machine (Codex, Kimi, Pi/Grok, OpenCode, Antigravity) and
 exposes configuration, session management, approvals and event streams to the
 Web UI, the CLI and any other HTTP client through one HTTP JSON + SSE API.
 
@@ -1028,7 +1028,7 @@ trust semantics from that payload.
     unchanged in meaning and is never interpreted by AgentHub.
   - `steer` (optional) — inject the message into the currently active turn
     instead of starting a new one. Providers that cannot steer an active
-    prompt (Kimi and OpenCode) reject steer requests. AGY accepts ordinary
+    prompt (Kimi and OpenCode) reject steer requests. Antigravity accepts ordinary
     steer via a second `session/prompt` on the active ACP session. The Turn
     ends once all overlapping prompt requests have settled.
   - `messageId` (optional) — caller-stable idempotency key for this Session.

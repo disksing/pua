@@ -22,6 +22,41 @@ func TestAgentResolvesProvider(t *testing.T) {
 	}
 }
 
+func TestAGYSkipPermissionsConfig(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		setting  string
+		valid    bool
+	}{
+		{"agy", "true", true}, {"agy", "false", true}, {"agy", "yes", false}, {"agy", "", false},
+		{"codex", "true", false}, {"pi", "false", false}, {"kimi", "true", false}, {"opencode", "true", false},
+	} {
+		t.Run(tc.provider+"/"+tc.setting, func(t *testing.T) {
+			cfg := Config{
+				AgentProviders: []Provider{{ID: "custom", Type: tc.provider}},
+				Agents: []Agent{{Name: "Test", ProviderID: "custom", Options: map[string]string{
+					AGYSkipPermissionsOption: tc.setting,
+				}}},
+			}
+			path := filepath.Join(t.TempDir(), "config.json")
+			err := Save(path, cfg)
+			if !tc.valid {
+				if err == nil || !strings.Contains(err.Error(), AGYSkipPermissionsOption) {
+					t.Fatalf("unexpected validation result: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := Load(path)
+			if err != nil || loaded.Agents[0].Options[AGYSkipPermissionsOption] != tc.setting {
+				t.Fatalf("unexpected round trip: %+v, %v", loaded.Agents, err)
+			}
+		})
+	}
+}
+
 func TestAgentRejectsUnconfiguredProvider(t *testing.T) {
 	cfg := Config{
 		Version:        1,

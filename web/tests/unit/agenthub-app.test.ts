@@ -43,6 +43,12 @@ describe("AgentHub audit application", () => {
       expect(normalizeAgentOptions("agy", options)).toEqual(options);
     }
     expect(normalizeAgentOptions("agy", { mode: "build" })).toEqual({});
+    for (const choice of ["true", "false"]) {
+      const options = { dangerously_skip_permissions: choice };
+      expect(normalizeAgentOptions("agy", options)).toEqual(options);
+      expect(normalizeAgentOptions("kimi", options)).toEqual({});
+    }
+    expect(normalizeAgentOptions("agy", { dangerously_skip_permissions: "yes" })).toEqual({});
   });
 
   it("retains a terminal activity row for five minutes but its tone for ten seconds", () => {

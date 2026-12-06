@@ -17,6 +17,16 @@ describe("AgentHub config editing", () => {
     expect(uniqueAgentName("Agent", ["agent", "Agent 2"])).toBe("Agent 3");
   });
 
+  it("only retains explicit Antigravity permission choices", () => {
+    expect(normalizeAgentOptions("agy", {})).toBeUndefined();
+    for (const choice of ["true", "false"]) {
+      const options = { dangerously_skip_permissions: choice, mode: "plan", model: "example" };
+      expect(normalizeAgentOptions("agy", options)).toEqual(options);
+      expect(normalizeAgentOptions("pi", options)).toEqual({ model: "example" });
+    }
+    expect(normalizeAgentOptions("agy", { dangerously_skip_permissions: "yes" })).toBeUndefined();
+  });
+
   it("mirrors AgentHub validation for names, providers, and environment variables", () => {
     const errors = validateAgentHubAgents([
       { name: " Worker ", providerId: "codex", environment: { "": "bad", "A=B": "bad", NUL: "\0" } },

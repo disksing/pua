@@ -87,6 +87,11 @@ export function providerOptionSchema(type) {
           { value: "plan", label: "Plan" },
           { value: "auto", label: "Auto" },
         ] },
+        { key: "dangerously_skip_permissions", kind: "enum", label: "Auto-approve all tool requests", fallback: "", options: [
+          { value: "", label: "Off (default)" },
+          { value: "false", label: "Off" },
+          { value: "true", label: "On" },
+        ] },
       ];
     case "pi":
       return [MODEL_FIELD];

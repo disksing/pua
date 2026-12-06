@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/disksing/pua/agenthub/internal/config"
 	"github.com/disksing/pua/agenthub/internal/semantic"
 )
 
@@ -42,6 +43,9 @@ type acpSessionResult struct {
 
 func newACP(command string, options Options) *acpSession {
 	args := []string{"acp"}
+	if options.Provider.Type == "agy" && options.Agent.Options[config.AGYSkipPermissionsOption] == "true" {
+		args = append(args, "--dangerously-skip-permissions")
+	}
 	value := &acpSession{options: options}
 	hooks := options.Hooks
 	processEnd := hooks.ProcessEnd

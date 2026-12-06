@@ -32,6 +32,7 @@ const providerFields: Record<string, AgentHubOptionField[]> = {
   agy: [
     { key: "model", label: "Model", kind: "text" },
     { key: "mode", label: "Mode", kind: "select", options: ["default", "accept-edits", "plan", "auto"] },
+    { key: "dangerously_skip_permissions", label: "Auto-approve all tool requests (default off)", kind: "select", options: ["false", "true"] },
   ],
 };
 

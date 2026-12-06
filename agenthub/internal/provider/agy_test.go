@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -81,6 +82,29 @@ func runAGYHelper(scanner *bufio.Scanner) {
 	}
 }
 
+func TestACPSkipPermissionsArgs(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		setting  string
+		want     []string
+	}{
+		{"agy", "", []string{"acp"}},
+		{"agy", "false", []string{"acp"}},
+		{"agy", "true", []string{"acp", "--dangerously-skip-permissions"}},
+		{"agy", "yes", []string{"acp"}},
+		{"kimi", "true", []string{"acp"}},
+		{"opencode", "true", []string{"acp"}},
+	} {
+		options := Options{Provider: config.Provider{Type: tc.provider}}
+		if tc.setting != "" {
+			options.Agent.Options = map[string]string{config.AGYSkipPermissionsOption: tc.setting}
+		}
+		if got := newACP("test", options).rpc.args; !slices.Equal(got, tc.want) {
+			t.Errorf("%s (%q): args = %v, want %v", tc.provider, tc.setting, got, tc.want)
+		}
+	}
+}
+
 func TestAGYOverlappingPrompts(t *testing.T) {
 	for _, order := range []string{"opener-first", "steer-first", "steer-error"} {
 		t.Run(order, func(t *testing.T) {
@@ -88,7 +112,7 @@ func TestAGYOverlappingPrompts(t *testing.T) {
 			events := make(chan Event, 10)
 			adapter, err := New(Options{
 				Cwd: t.TempDir(), Provider: config.Provider{Type: "agy", Command: helperCLI(t, "agy")},
-				Agent: config.Agent{Options: map[string]string{"model": "base-high", "mode": "auto"}},
+				Agent: config.Agent{Options: map[string]string{"model": "base-high", "mode": "auto", config.AGYSkipPermissionsOption: "true"}},
 				Hooks: Hooks{Event: func(event Event) { events <- event }},
 			})
 			if err != nil {

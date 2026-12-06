@@ -32,6 +32,8 @@ type Agent struct {
 	Environment map[string]string `json:"environment,omitempty"`
 }
 
+const AGYSkipPermissionsOption = "dangerously_skip_permissions"
+
 type Magpie struct {
 	Enabled                bool   `json:"enabled"`
 	ServerURL              string `json:"serverUrl"`
@@ -171,8 +173,17 @@ func (c Config) Validate() error {
 			return fmt.Errorf("agents[%d] (%q): duplicate agent name, already used by agents[%d] (%q); names must be unique case-insensitively", index, name, previous, strings.TrimSpace(c.Agents[previous].Name))
 		}
 		agents[key] = index
-		if _, exists := providers[value.ProviderID]; !exists {
+		provider, exists := providers[value.ProviderID]
+		if !exists {
 			return fmt.Errorf("agent %q references unknown provider %q", name, value.ProviderID)
+		}
+		if setting, present := value.Options[AGYSkipPermissionsOption]; present {
+			if provider.Type != "agy" {
+				return fmt.Errorf("agents[%d] (%q): %s is only supported by agy", index, name, AGYSkipPermissionsOption)
+			}
+			if setting != "true" && setting != "false" {
+				return fmt.Errorf("agents[%d] (%q): %s must be \"true\" or \"false\"", index, name, AGYSkipPermissionsOption)
+			}
 		}
 		if err := validateEnvironment(value.Environment); err != nil {
 			return fmt.Errorf("agents[%d] (%q): %w", index, name, err)

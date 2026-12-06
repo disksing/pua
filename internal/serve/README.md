@@ -190,4 +190,6 @@ Telegram 接入位于 `telegram_*.go`：每 Workspace 独立配置、私聊话�
 
 活动同步走快速核对（默认活动间隔 2 秒），冷核对负责发现和重启恢复。`message.assistant.completed` 标记完整文本块；后续 item 或 Turn terminal 也形成边界。Codex 与 Pi 输出完整块边界，ACP 在后续 item/terminal 时同步。Chat 消息 ID 由 Session、Turn 和块的起始事件 ID 确定；重复读取、同游标增量合并和崩溃重试不重复发布。关闭或重开后保留执行历史及 LastError，不向新 epoch 转投。
 
+Turn 终态、通知和续接输入持久化后，Server 按资源合并邮箱唤醒，由同一资源控制器按原有顺序投递。冷审计有单独的后台循环，每次完成后开始计算下一次周期；执行中收到的显式审计请求合并为一次补跑。慢审计的 `cold audit breakdown` 日志按同一 `started_at` 给出 Chat、Session 列表、generation 发现与投影、Scheduler、邮箱、通知和 Turn 工作各阶段累计毫秒数。
+
 第一版是协作式安全让出，不强杀正在运行的工具，也不恢复工具进程或模型内部状态。长工具会延迟响应；恢复时 Agent 必须先核对外部操作结果。工作记录目前保留完整续接审计，后续可增加终态压缩；Chat 仍使用既有整文件持久化。

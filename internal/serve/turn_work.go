@@ -324,6 +324,7 @@ func (m *agentManager) reconcileTurnWorkLocked(ctx context.Context, workspace se
 	if err := m.reconcileAdvisories(ctx, workspace, resource, &file, client, !archived && !paused); err != nil {
 		return err
 	}
+	wakeMailbox := false
 	for i := range file.Works {
 		work := &file.Works[i]
 		if archived || paused {
@@ -404,6 +405,7 @@ func (m *agentManager) reconcileTurnWorkLocked(ctx context.Context, workspace se
 		if !turn.Closed {
 			continue
 		}
+		wakeMailbox = true
 		work.OutputDone = true
 		switch {
 		case work.State == "cancelled":
@@ -452,6 +454,7 @@ func (m *agentManager) reconcileTurnWorkLocked(ctx context.Context, workspace se
 				return err
 			}
 			parent.NotificationAccepted = true
+			wakeMailbox = true
 		}
 		if parent.State != "suspended" {
 			continue
@@ -491,11 +494,15 @@ func (m *agentManager) reconcileTurnWorkLocked(ctx context.Context, workspace se
 			return err
 		}
 		parent.State, parent.ResumeID = "resuming", resumeID
+		wakeMailbox = true
 	}
 	if after, _ := json.Marshal(file); string(before) != string(after) {
 		if err := saveTurnWork(workspace.Path, resource, file); err != nil {
 			return err
 		}
+	}
+	if wakeMailbox {
+		m.requestChatInput(workspace, resource, chatInputMailbox)
 	}
 	return settleTurnTaskState(ctx, workspace.Path, resource, file)
 }

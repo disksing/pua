@@ -15,7 +15,6 @@ type reconcileRequest uint8
 
 const (
 	reconcileAgentHub reconcileRequest = 1 << iota
-	reconcileColdAudit
 	reconcileMailboxes
 	reconcileNotifications
 	reconcileScheduler
@@ -40,6 +39,33 @@ func (m *agentManager) takeReconcileRequests() reconcileRequest {
 	request := m.reconcilePending
 	m.reconcilePending = 0
 	return request
+}
+
+func (m *agentManager) requestColdAudit() {
+	select {
+	case m.coldAuditWake <- struct{}{}:
+	default:
+	}
+}
+
+func (m *agentManager) runColdAuditLoop(ctx context.Context) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.coldAuditWake:
+		case <-timer.C:
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err := m.pollAgentHubSessions(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("audit AgentHub generations: %v", err)
+		}
+		resetReconcileTimer(timer, time.Now().Add(durationOr(m.coldAuditInterval, 30*time.Second)))
+	}
 }
 
 func durationOr(value, fallback time.Duration) time.Duration {
@@ -83,7 +109,6 @@ func earliestReconcileDeadline(deadlines ...time.Time) time.Time {
 func (m *agentManager) runReconcileLoop(ctx context.Context) {
 	now := time.Now()
 	nextAgentHub := now
-	nextColdAudit := now
 	nextMailbox := now
 	nextNotifications := now
 	nextSchedulerFallback := now
@@ -95,9 +120,6 @@ func (m *agentManager) runReconcileLoop(ctx context.Context) {
 	for {
 		now = time.Now()
 		request := m.takeReconcileRequests()
-		if !now.Before(nextColdAudit) {
-			request |= reconcileColdAudit
-		}
 		if !now.Before(nextAgentHub) {
 			request |= reconcileAgentHub
 		}
@@ -114,21 +136,6 @@ func (m *agentManager) runReconcileLoop(ctx context.Context) {
 			request |= reconcileAgentHub
 		}
 
-		if request&reconcileColdAudit != 0 {
-			if err := m.pollAgentHubSessions(ctx); err != nil {
-				log.Printf("audit AgentHub generations: %v", err)
-			}
-			now = time.Now()
-			nextColdAudit = now.Add(durationOr(m.coldAuditInterval, 30*time.Second))
-			nextMailbox = now.Add(durationOr(m.mailboxRetryInterval, 10*time.Second))
-			nextNotifications = now.Add(durationOr(m.notificationInterval, 30*time.Second))
-			nextSchedulerFallback = now.Add(durationOr(m.schedulerFallback, 30*time.Second))
-			nextSchedulerDeadline = m.nextSchedulerReconcileDeadline(now)
-			if !nextSchedulerDeadline.After(now) {
-				nextSchedulerDeadline = time.Time{}
-			}
-			request &^= reconcileAgentHub | reconcileMailboxes | reconcileNotifications | reconcileScheduler
-		}
 		if request&reconcileAgentHub != 0 {
 			if err := m.pollFastAgentHubSessions(ctx); err != nil {
 				log.Printf("poll active AgentHub sessions: %v", err)
@@ -183,7 +190,7 @@ func (m *agentManager) runReconcileLoop(ctx context.Context) {
 			}
 		}
 		deadline := earliestReconcileDeadline(
-			nextAgentHub, nextColdAudit, nextMailbox, nextNotifications,
+			nextAgentHub, nextMailbox, nextNotifications,
 			nextSchedulerFallback, nextSchedulerDeadline, nextIdleDeadline,
 		)
 		if deadline.IsZero() {
@@ -314,7 +321,7 @@ func (m *agentManager) pollFastAgentHubSessions(ctx context.Context) error {
 				continue
 			}
 		}
-		m.reconcileAgentHubGeneration(ctx, cfg, workspace, record, byExternalID, byID, client)
+		m.reconcileAgentHubGeneration(ctx, cfg, workspace, record, byExternalID, byID, client, started)
 		if err := m.withResourceController(ctx, workspace, record.ResourceID, func() error {
 			return m.reconcileResourceMailboxLocked(ctx, workspace, record.ResourceID)
 		}); err != nil {

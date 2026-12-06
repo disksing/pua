@@ -3,10 +3,12 @@ package serve
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -103,6 +105,150 @@ func TestTurnOutputPublishesWhileColdAuditIsBlocked(t *testing.T) {
 	}
 	if observed := workFile(t, workspace).find(message.ID); observed.TerminalObservedAt == "" || observed.LastPublishedAt == "" {
 		t.Fatalf("missing output timing: %+v", observed)
+	}
+}
+
+func TestTerminalMailboxLatencyDuringColdAudit(t *testing.T) {
+	const samples = 20
+	const resource = "project1.task1"
+	reached, release := make(chan struct{}), make(chan struct{})
+	var blockList atomic.Bool
+	manager, workspace, fake, _ := outputTestFixture(t, func(_ http.ResponseWriter, request *http.Request) bool {
+		if request.Method == http.MethodGet && request.URL.Path == "/v1/sessions" && blockList.CompareAndSwap(true, false) {
+			close(reached)
+			<-release
+		}
+		return false
+	})
+	testWorkspace, err := app.OpenWorkspace(workspace.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testWorkspace.SetGenerationPolicy(app.GenerationPolicy{MaxTurns: samples + 2, BudgetEnabled: true, MaxInactivityMinutes: 1440}); err != nil {
+		t.Fatal(err)
+	}
+	first := acceptTestResourceMessage(t, manager, workspace, resource, "internal work", resourceMessageModeEnqueue, nil)
+	active := *workFile(t, workspace).find(first.ID)
+	if active.Context.ChatVisible {
+		t.Fatal("internal opener has a shared audience")
+	}
+	var queued []resourceMailboxMessage
+	for index := range samples {
+		queued = append(queued, queueWorkflowUser(t, manager, workspace, fmt.Sprintf("latency-%02d", index), "queued question"))
+	}
+	type delivery struct {
+		id string
+		at time.Time
+	}
+	posts := make(chan delivery, 2*samples)
+	fake.mu.Lock()
+	fake.messageHook = func(_ string, message agentHubInboundMessage) {
+		if !message.Steer {
+			posts <- delivery{message.MessageID, time.Now()}
+		}
+	}
+	fake.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		close(release)
+		manager.waitBackground()
+	})
+	blockList.Store(true)
+	manager.runBackground(func() { manager.runColdAuditLoop(ctx) })
+	select {
+	case <-reached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cold audit did not reach the barrier")
+	}
+	manager.runBackground(func() { manager.runChatInputLoop(ctx) })
+	waitForRuntimeTest(t, func() bool {
+		manager.chatInputMu.Lock()
+		defer manager.chatInputMu.Unlock()
+		return len(manager.chatInputTargets) == 0
+	})
+	manager.runBackground(func() { manager.runTurnOutputLoop(ctx) })
+	var latencies []time.Duration
+	for _, next := range queued {
+		start := time.Now()
+		closeWorkflowTurn(fake, active, "completed", "done")
+		select {
+		case post := <-posts:
+			if post.id != next.ID {
+				t.Fatalf("received %s, want %s", post.id, next.ID)
+			}
+			latencies = append(latencies, post.at.Sub(start))
+		case <-time.After(4 * time.Second):
+			t.Fatalf("no POST for %s while audit was blocked", next.ID)
+		}
+		if err := manager.withResourceController(ctx, workspace, resource, func() error {
+			file, err := loadTurnWork(workspace.Path, resource)
+			if err != nil {
+				return err
+			}
+			work := file.find(next.ID)
+			if work == nil || work.TurnID == "" || work.SessionID != active.SessionID || !work.Context.ChatVisible || work.Context.OpenerType != "user_chat_input" {
+				return fmt.Errorf("invalid queued work %+v", work)
+			}
+			active = *work
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake.mu.Lock()
+	count := len(fake.turns[active.SessionID])
+	fake.mu.Unlock()
+	if count != samples+1 {
+		t.Fatalf("got %d turns for %d inputs", count, samples+1)
+	}
+	slices.Sort(latencies)
+	p95 := latencies[(95*samples+99)/100-1]
+	t.Logf("terminal to POST, n=%d p95=%s max=%s", samples, p95, latencies[samples-1])
+	if p95 >= 2*time.Second {
+		t.Fatal("terminal to POST p95 reached two seconds")
+	}
+}
+
+func TestTerminalMailboxDeliversNotificationThenResumesOriginalAudience(t *testing.T) {
+	manager, workspace, fake, _ := outputTestFixture(t, nil)
+	input := acceptTestResourceMessage(t, manager, workspace, "project1.task1", "internal request", resourceMessageModeEnqueue, nil)
+	workCommand(t, manager, workspace, turnWorkCommand{Action: "switch", WorkID: input.ID, Text: "status update"})
+	parent := *workFile(t, workspace).find(input.ID)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		manager.waitBackground()
+	})
+	closeWorkflowTurn(fake, parent, "completed", "internal checkpoint")
+	manager.runBackground(func() { manager.runTurnOutputLoop(ctx) })
+	manager.runBackground(func() { manager.runChatInputLoop(ctx) })
+	waitForWork := func(id string) turnWork {
+		t.Helper()
+		var result turnWork
+		waitForRuntimeTest(t, func() bool {
+			work := workFile(t, workspace).find(id)
+			if work == nil || work.TurnID == "" {
+				return false
+			}
+			result = *work
+			return true
+		})
+		return result
+	}
+	child := waitForWork(parent.Notification.ID)
+	if child.ParentID != parent.ID || !child.Context.ChatVisible || child.Context.OpenerType != "chat_notification" {
+		t.Fatalf("notification lost audience or parent: %+v", child)
+	}
+	closeWorkflowTurn(fake, child, "completed", "shared reply")
+	resumed := waitForWork("resume-" + chatID(parent.ID, child.ID))
+	if resumed.Context.ChatVisible || resumed.Context.OpenerRole != "agent" || resumed.TurnID == parent.TurnID {
+		t.Fatalf("resume lost original opener: %+v", resumed)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if !slices.Equal(fake.messageIDs, []string{input.ID, child.ID, resumed.ID}) {
+		t.Fatalf("unexpected delivery sequence: %v", fake.messageIDs)
 	}
 }
 

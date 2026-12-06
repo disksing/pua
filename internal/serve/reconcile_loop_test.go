@@ -2,7 +2,10 @@ package serve
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -30,6 +33,74 @@ func TestReconcileRequestsCoalesce(t *testing.T) {
 	case <-manager.reconcileWake:
 		t.Fatal("coalesced reconcile request emitted more than one wake token")
 	default:
+	}
+}
+
+func TestHotPollRunsDuringSingleColdAudit(t *testing.T) {
+	fake := newRuntimeFakeAgentHub()
+	reached, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	hub := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method == http.MethodGet && request.URL.Path == "/v1/sessions" && calls.Add(1) == 1 {
+			close(reached)
+			<-release
+		}
+		fake.ServeHTTP(writer, request)
+	}))
+	t.Cleanup(hub.Close)
+	manager, _, _ := newRuntimeTestManager(t, hub.URL)
+	manager.coldAuditInterval, manager.stablePollInterval = time.Hour, time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	var unblock sync.Once
+	t.Cleanup(func() {
+		cancel()
+		unblock.Do(func() { close(release) })
+		manager.waitBackground()
+	})
+	manager.runBackground(func() { manager.runColdAuditLoop(ctx) })
+	select {
+	case <-reached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cold audit did not start")
+	}
+	manager.runBackground(func() { manager.runReconcileLoop(ctx) })
+	waitForRuntimeTest(t, func() bool { return calls.Load() == 2 })
+	var requests sync.WaitGroup
+	for range 32 {
+		requests.Go(manager.requestColdAudit)
+	}
+	requests.Wait()
+	manager.requestReconcile(reconcileAgentHub)
+	waitForRuntimeTest(t, func() bool { return calls.Load() == 3 })
+	if len(manager.coldAuditWake) != 1 {
+		t.Fatal("expected one pending audit while hot polls continue")
+	}
+	unblock.Do(func() { close(release) })
+	waitForRuntimeTest(t, func() bool { return calls.Load() == 4 })
+}
+
+func TestOlderAuditCannotOverwriteNewTurn(t *testing.T) {
+	fake := newRuntimeFakeAgentHub()
+	hub := httptest.NewServer(fake)
+	defer hub.Close()
+	manager, workspace, _ := newRuntimeTestManager(t, hub.URL)
+	record := generationRecord{
+		ID: "gen-overlap", GenerationID: "gen-overlap", ResourceID: "project1.task1", WorkspaceID: workspace.ID,
+		AgentHubSessionID: "ses-overlap", Status: "running", CurrentTurnID: "turn-new", LastTurnID: "turn-new",
+	}
+	current := agentHubSession{ID: record.AgentHubSessionID, CurrentTurnID: record.CurrentTurnID, State: "running"}
+	seedPollerGeneration(t, fake, workspace, record, current)
+	cfg, client, err := manager.agentHubRuntimeConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	manager.reconcileAgentHubGeneration(context.Background(), cfg, workspace, record, nil, map[string]agentHubSession{current.ID: current}, client, started)
+	older := agentHubSession{ID: current.ID, State: "ready"}
+	manager.reconcileAgentHubGeneration(context.Background(), cfg, workspace, record, nil, map[string]agentHubSession{older.ID: older}, client, started.Add(-time.Second))
+	got := manager.runtimeByID(record.ID).snapshotGeneration()
+	if got.Status != "running" || got.CurrentTurnID != current.CurrentTurnID || got.CompletionPending {
+		t.Fatalf("older audit changed active generation: %+v", got)
 	}
 }
 
@@ -167,7 +238,7 @@ func TestColdAuditDiscoversGenerationAbsentFromRuntimeIndex(t *testing.T) {
 	manager.schedulerFallback = time.Hour
 
 	ctx, cancel := context.WithCancel(context.Background())
-	manager.runBackground(func() { manager.runReconcileLoop(ctx) })
+	manager.runBackground(func() { manager.runColdAuditLoop(ctx) })
 	waitForRuntimeTest(t, func() bool { return runtimeFakeListCalls(fake) >= 1 })
 	record := generationRecord{
 		ID: "gen-cold-discovery", GenerationID: "gen-cold-discovery", WorkspaceID: workspace.ID, ResourceID: "project1.task1",
@@ -214,6 +285,7 @@ func TestIdleDeadlineWakesStableReconcileLoop(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	manager.runBackground(func() { manager.runColdAuditLoop(ctx) })
 	manager.runBackground(func() { manager.runReconcileLoop(ctx) })
 	waitForRuntimeTest(t, func() bool { return runtimeFakeListCalls(fake) >= 2 })
 	baseline := runtimeFakeListCalls(fake)

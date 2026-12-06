@@ -197,17 +197,18 @@ type agentApprovalRequest struct {
 }
 
 type agentRuntime struct {
-	mu                    sync.Mutex
-	turnActionMu          sync.Mutex
-	retirementMu          sync.Mutex
-	workspace             serveWorkspace
-	manager               *agentManager
-	record                generationRecord
-	agentHub              *agentHubClient
-	agentHubState         string
-	agentHubStopRequested bool
-	lifecycleStopInFlight bool
-	archivedProofFailed   bool
+	mu                     sync.Mutex
+	turnActionMu           sync.Mutex
+	retirementMu           sync.Mutex
+	workspace              serveWorkspace
+	manager                *agentManager
+	record                 generationRecord
+	agentHub               *agentHubClient
+	agentHubState          string
+	agentHubStopRequested  bool
+	lifecycleStopInFlight  bool
+	archivedProofFailed    bool
+	lastSessionObservation time.Time
 }
 
 type agentManager struct {
@@ -224,6 +225,7 @@ type agentManager struct {
 	subscribers           map[string]map[chan agentStreamMessage]bool
 	schedulerDigests      map[string]string
 	reconcileWake         chan struct{}
+	coldAuditWake         chan struct{}
 	reconcilePending      reconcileRequest
 	turnOutputMu          sync.Mutex
 	turnOutputTargets     map[turnOutputKey]*turnOutputTarget
@@ -284,6 +286,7 @@ func newAgentManager(s *server) *agentManager {
 		subscribers:          make(map[string]map[chan agentStreamMessage]bool),
 		schedulerDigests:     make(map[string]string),
 		reconcileWake:        make(chan struct{}, 1),
+		coldAuditWake:        make(chan struct{}, 1),
 		turnOutputTargets:    make(map[turnOutputKey]*turnOutputTarget),
 		turnOutputWake:       make(chan struct{}, 1),
 		chatInputTargets:     make(map[chatInputKey]*chatInputTarget),

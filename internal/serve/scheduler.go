@@ -274,8 +274,10 @@ func (m *agentManager) reconcileScheduler(ctx context.Context, workspace serveWo
 	if err != nil {
 		return err
 	}
+	m.mu.Lock()
 	previousDigest, observedBefore := m.schedulerDigests[workspace.Path]
 	m.schedulerDigests[workspace.Path] = digest
+	m.mu.Unlock()
 	if len(config.Schedules) == 0 {
 		return cancelPendingSchedulerTicks(ctx, workspace.Path)
 	}

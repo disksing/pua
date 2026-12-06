@@ -56,6 +56,7 @@ func (m *agentManager) startAgentHubPoller(ctx context.Context) {
 		}
 	})
 	m.runBackground(func() { m.runReconcileLoop(ctx) })
+	m.runBackground(func() { m.runColdAuditLoop(ctx) })
 }
 
 // pollAgentHubSessions is the cold audit: it lists this instance's live
@@ -65,6 +66,14 @@ func (m *agentManager) startAgentHubPoller(ctx context.Context) {
 func (m *agentManager) pollAgentHubSessions(ctx context.Context) error {
 	started := time.Now()
 	defer logReconcileDuration("cold_audit", started)
+	var chats, list, discovery, projection, scheduler, mailboxes, notifications, turnWork time.Duration
+	var generations int
+	defer func() {
+		if time.Since(started) >= time.Second {
+			log.Printf("cold audit breakdown started_at=%s generations=%d chats_ms=%d sessions_ms=%d discovery_ms=%d projection_ms=%d scheduler_ms=%d mailboxes_ms=%d notifications_ms=%d turn_work_ms=%d",
+				started.UTC().Format(time.RFC3339Nano), generations, chats.Milliseconds(), list.Milliseconds(), discovery.Milliseconds(), projection.Milliseconds(), scheduler.Milliseconds(), mailboxes.Milliseconds(), notifications.Milliseconds(), turnWork.Milliseconds())
+		}
+	}()
 	cfg, client, err := m.agentHubRuntimeConfig()
 	if err != nil {
 		return err
@@ -74,13 +83,17 @@ func (m *agentManager) pollAgentHubSessions(ctx context.Context) error {
 		if !m.server.ownsWorkspace(workspace.Path) {
 			continue
 		}
+		phase := time.Now()
 		if err := m.reconcileWorkspaceChats(ctx, workspace); err != nil {
 			failures = append(failures, fmt.Sprintf("%s chats: %v", workspace.ID, err))
 		}
+		chats += time.Since(phase)
 	}
+	listStarted := time.Now()
 	sessions, err := client.ListSessions(ctx, agentHubSessionFilter{
 		SourceApp: agentHubSourceApp,
 	})
+	list = time.Since(listStarted)
 	if err != nil {
 		return err
 	}
@@ -97,21 +110,31 @@ func (m *agentManager) pollAgentHubSessions(ctx context.Context) error {
 		if !m.server.ownsWorkspace(workspace.Path) {
 			continue
 		}
+		phase := time.Now()
 		puaWorkspace, openErr := app.OpenWorkspace(workspace.Path)
 		if openErr != nil {
+			discovery += time.Since(phase)
 			failures = append(failures, fmt.Sprintf("%s: inspect resources: %v", workspace.ID, openErr))
 			continue
 		}
 		records, loadErr := loadCurrentGenerationRecords(workspace.Path)
 		if loadErr != nil {
+			discovery += time.Since(phase)
 			failures = append(failures, fmt.Sprintf("%s: %v", workspace.ID, loadErr))
 			continue
 		}
 		taskArchiveStates := inspectTaskArchiveStates(puaWorkspace, records)
+		discovery += time.Since(phase)
+		phase = time.Now()
 		for _, record := range records {
+			if err := ctx.Err(); err != nil {
+				projection += time.Since(phase)
+				return err
+			}
 			if !isAgentHubGeneration(record) {
 				continue
 			}
+			generations++
 			resourceID := strings.TrimSpace(record.ResourceID)
 			archiveState, isTask := taskArchiveStates[resourceID]
 			archiveManaged := resourceID != "" && resourceID != "workspace" && resourceID != app.SchedulerResourceID
@@ -136,7 +159,25 @@ func (m *agentManager) pollAgentHubSessions(ctx context.Context) error {
 				if session, found := byID[strings.TrimSpace(record.AgentHubSessionID)]; found {
 					handled := false
 					controllerErr := m.withResourceController(ctx, workspace, resourceID, func() error {
-						handled = m.stopAgentHubSessionForArchivedResource(ctx, cfg, workspace, record, session, client)
+						boundRecord, boundSession := record, session
+						if rt := m.runtimeByID(record.ID); rt != nil {
+							rt.mu.Lock()
+							boundRecord = rt.record
+							stale := rt.lastSessionObservation.After(listStarted)
+							rt.mu.Unlock()
+							if boundRecord.Retired {
+								handled = true
+								return nil
+							}
+							if stale {
+								current, err := client.GetSession(ctx, session.ID)
+								if err != nil {
+									return err
+								}
+								boundSession = current
+							}
+						}
+						handled = m.stopAgentHubSessionForArchivedResource(ctx, cfg, workspace, boundRecord, boundSession, client)
 						return nil
 					})
 					if controllerErr != nil {
@@ -146,25 +187,34 @@ func (m *agentManager) pollAgentHubSessions(ctx context.Context) error {
 					}
 				}
 			}
-			m.reconcileAgentHubGeneration(ctx, cfg, workspace, record, byExternalID, byID, client)
+			m.reconcileAgentHubGeneration(ctx, cfg, workspace, record, byExternalID, byID, client, listStarted)
 		}
+		projection += time.Since(phase)
 	}
 	for _, workspace := range cfg.Workspaces {
 		if !m.server.ownsWorkspace(workspace.Path) {
 			continue
 		}
+		phase := time.Now()
 		if err := m.reconcileSchedulerLocked(ctx, workspace, client); err != nil {
 			failures = append(failures, fmt.Sprintf("%s Scheduler: %v", workspace.ID, err))
 		}
+		scheduler += time.Since(phase)
+		phase = time.Now()
 		if err := m.reconcileWorkspaceMailboxes(ctx, workspace); err != nil {
 			failures = append(failures, fmt.Sprintf("%s mailbox: %v", workspace.ID, err))
 		}
+		mailboxes += time.Since(phase)
+		phase = time.Now()
 		if err := m.reconcileWorkspaceNotifications(ctx, workspace, client); err != nil {
 			failures = append(failures, fmt.Sprintf("%s notifications: %v", workspace.ID, err))
 		}
+		notifications += time.Since(phase)
+		phase = time.Now()
 		if err := m.reconcileWorkspaceTurnWork(ctx, workspace, client); err != nil {
 			failures = append(failures, fmt.Sprintf("%s Turn work: %v", workspace.ID, err))
 		}
+		turnWork += time.Since(phase)
 	}
 	if len(failures) > 0 {
 		return errors.New(strings.Join(failures, "; "))
@@ -368,28 +418,32 @@ func agentHubSessionMatchesRetirementTarget(cfg config, record generationRecord,
 // drives the archived-after-stopped reconciliation, while a session that is
 // truly gone conservatively moves live generations to recovering and keeps
 // terminal generations untouched.
-func (m *agentManager) reconcileAgentHubGeneration(ctx context.Context, cfg config, workspace serveWorkspace, record generationRecord, byExternalID, byID map[string]agentHubSession, client *agentHubClient) {
+func (m *agentManager) reconcileAgentHubGeneration(ctx context.Context, cfg config, workspace serveWorkspace, record generationRecord, byExternalID, byID map[string]agentHubSession, client *agentHubClient, listedAt time.Time) {
 	_ = m.withResourceController(ctx, workspace, record.ResourceID, func() error {
-		m.reconcileAgentHubGenerationLocked(ctx, cfg, workspace, record, byExternalID, byID, client)
+		rt := m.ensureRuntime(workspace, record, client)
+		rt.mu.Lock()
+		record = rt.record
+		if record.Retired || rt.lastSessionObservation.After(listedAt) {
+			rt.mu.Unlock()
+			return nil
+		}
+		rt.lastSessionObservation = listedAt
+		rt.mu.Unlock()
+		m.reconcileAgentHubGenerationLocked(ctx, cfg, workspace, rt, record, byExternalID, byID, client)
 		return nil
 	})
 }
 
-func (m *agentManager) reconcileAgentHubGenerationLocked(ctx context.Context, cfg config, workspace serveWorkspace, record generationRecord, byExternalID, byID map[string]agentHubSession, client *agentHubClient) {
+func (m *agentManager) reconcileAgentHubGenerationLocked(ctx context.Context, cfg config, workspace serveWorkspace, rt *agentRuntime, record generationRecord, byExternalID, byID map[string]agentHubSession, client *agentHubClient) {
 	if record.StartFailureProof != "" {
 		if err := m.reconcileResourceMailboxLocked(ctx, workspace, record.ResourceID); err != nil {
-			m.ensureRuntime(workspace, record, client).setRecoveryError(m, err)
+			rt.setRecoveryError(m, err)
 		}
 		return
 	}
 	session, found := byExternalID[sourceLookupKey(generationSourceInstanceID(cfg, record), record.SourceExternalID)]
 	if !found {
 		session, found = byID[strings.TrimSpace(record.AgentHubSessionID)]
-	}
-	rt := m.runtimeByID(record.ID)
-	if rt == nil {
-		rt = newAgentHubRuntime(m, workspace, record, client)
-		m.registerRuntime(rt)
 	}
 	if !found {
 		// The live list excludes archived sessions. Re-check the bound session
@@ -662,6 +716,9 @@ func (rt *agentRuntime) applyAgentHubSessionState(m *agentManager, session agent
 	refreshTurnStartedAt := false
 	startedTurnID := ""
 	record, persistErr := rt.mutateRuntime(func(runtime *agentRuntime) {
+		if runtime.agentHubState != session.State || runtime.record.CurrentTurnID != activeAgentHubTurnID(session) || runtime.record.AgentHubSessionID != session.ID {
+			runtime.lastSessionObservation = time.Now()
+		}
 		previousState := runtime.agentHubState
 		if previousState == "" {
 			previousState = agentHubStateForPUAStatus(runtime.record.Status)

@@ -1318,7 +1318,7 @@ func (s *server) archiveResource(w http.ResponseWriter, r *http.Request, id stri
 		Warnings []app.ArchiveWarning `json:"warnings,omitempty"`
 	}{Path: archiveResult.Path, Warnings: archiveResult.Warnings})
 	if s.agents != nil {
-		s.agents.requestReconcile(reconcileColdAudit)
+		s.agents.requestColdAudit()
 	}
 }
 

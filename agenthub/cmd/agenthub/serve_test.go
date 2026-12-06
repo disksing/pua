@@ -105,6 +105,7 @@ func TestServeSIGTERMClosesSSEAndExitsCleanly(t *testing.T) {
 	t.Setenv("AGENTHUB_KIMI_CLI", "definitely-missing-kimi")
 	t.Setenv("AGENTHUB_PI_CLI", "definitely-missing-pi")
 	t.Setenv("AGENTHUB_OPENCODE_CLI", "definitely-missing-opencode")
+	t.Setenv("AGENTHUB_AGY_CLI", "definitely-missing-agy")
 	addr := freePort(t)
 	done := serveAsync(t, addr)
 	waitForStatus(t, addr)

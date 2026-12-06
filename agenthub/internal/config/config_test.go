@@ -281,16 +281,50 @@ func TestSetProviderCommandRejectsUnknownProvider(t *testing.T) {
 	}
 }
 
-func TestDefaultsCoverTheFourBuiltinProviders(t *testing.T) {
+func TestDefaultsCoverBuiltinProviders(t *testing.T) {
 	defaults := Defaults()
 	builtin := BuiltinProviders()
 	if len(defaults.AgentProviders) != len(builtin) {
-		t.Fatalf("defaults = %+v, want the four built-in providers", defaults.AgentProviders)
+		t.Fatalf("defaults = %+v, want the built-in providers", defaults.AgentProviders)
 	}
 	for i, provider := range builtin {
 		if defaults.AgentProviders[i].ID != provider.ID {
 			t.Fatalf("unexpected default at %d: %+v", i, defaults.AgentProviders[i])
 		}
+	}
+}
+
+func TestLegacyConfigDetectsAGY(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("PATH", root)
+	t.Setenv("AGENTHUB_AGY_CLI", "")
+	bin := filepath.Join(root, ".local", "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	executable := filepath.Join(bin, "agy")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "config.json")
+	old := `{"version":1,"agentProviders":[{"id":"pi","type":"pi"}],"agents":[{"name":"Existing","providerId":"pi"}]}`
+	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Agents) != 1 || cfg.Agents[0].ProviderID != "pi" {
+		t.Fatalf("unexpected agents: %+v", cfg.Agents)
+	}
+	if probes := cfg.Probes(); len(probes) != 2 || probes[0].ProviderID != "agy" || probes[0].Command != executable || !probes[0].Available {
+		t.Fatalf("unexpected probes: %+v", probes)
+	}
+	t.Setenv("AGENTHUB_AGY_CLI", filepath.Join(root, "missing"))
+	if cfg.Probes()[0].Available {
+		t.Fatal("ignored AGY executable override")
 	}
 }
 

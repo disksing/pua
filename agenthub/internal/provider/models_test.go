@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,8 @@ func TestHelperProcess(t *testing.T) {
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	switch mode {
+	case "agy":
+		runAGYHelper(scanner)
 	case "pi-steer-boundary":
 		runPiSteerBoundaryHelper(scanner)
 	case "pi-native-missing":
@@ -276,6 +279,29 @@ func TestListKimiModelsInvalidJSON(t *testing.T) {
 	var modelErr *ModelError
 	if err == nil || !errors.As(err, &modelErr) || modelErr.Kind != ModelErrUpstream {
 		t.Fatalf("err = %v, want upstream ModelError", err)
+	}
+}
+
+func TestListAGYModels(t *testing.T) {
+	for _, test := range []struct {
+		output string
+		want   []Model
+		bad    bool
+	}{
+		{output: "alpha\tAlpha (High)\r\nalpha\tDuplicate\nbeta\t\n", want: []Model{{ID: "alpha", Label: "Alpha (High)"}, {ID: "beta", Label: "beta"}}},
+		{},
+		{output: "unexpected diagnostic", bad: true},
+	} {
+		command := writeScript(t, "[ \"$#\" = 1 ] && [ \"$1\" = models ] || exit 1\ncat <<'EOF'\n"+test.output+"\nEOF")
+		got, err := ListModels(t.Context(), config.Provider{ID: "agy", Type: "agy", Command: command})
+		if test.bad {
+			var upstream *ModelError
+			if !errors.As(err, &upstream) || upstream.Kind != ModelErrUpstream {
+				t.Fatalf("invalid row returned %v", err)
+			}
+		} else if err != nil || got == nil || !slices.Equal(got, test.want) {
+			t.Fatalf("models = %+v, err = %v", got, err)
+		}
 	}
 }
 

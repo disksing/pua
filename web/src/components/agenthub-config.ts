@@ -29,6 +29,10 @@ const providerFields: Record<string, AgentHubOptionField[]> = {
     { key: "mode", label: "Mode", kind: "select", options: ["build", "plan"] },
   ],
   pi: [{ key: "model", label: "Model", kind: "text" }],
+  agy: [
+    { key: "model", label: "Model", kind: "text" },
+    { key: "mode", label: "Mode", kind: "select", options: ["default", "accept-edits", "plan", "auto"] },
+  ],
 };
 
 export function providerOptionFields(type: string): AgentHubOptionField[] {

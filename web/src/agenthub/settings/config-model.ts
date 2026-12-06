@@ -7,6 +7,7 @@ export const PROVIDER_TYPES = [
   { value: "opencode", label: "OpenCode" },
   { value: "kimi", label: "Kimi Code" },
   { value: "pi", label: "Pi Coding Agent" },
+  { value: "agy", label: "AGY" },
 ];
 
 export const SANDBOX_OPTIONS = [
@@ -75,6 +76,17 @@ export function providerOptionSchema(type) {
       return [
         MODEL_FIELD,
         { key: "mode", kind: "enum", label: "Mode", options: MODE_OPTIONS, fallback: "" },
+      ];
+    case "agy":
+      return [
+        MODEL_FIELD,
+        { key: "mode", kind: "enum", label: "Mode", fallback: "", options: [
+          { value: "", label: "Provider default" },
+          { value: "default", label: "Default" },
+          { value: "accept-edits", label: "Accept edits" },
+          { value: "plan", label: "Plan" },
+          { value: "auto", label: "Auto" },
+        ] },
       ];
     case "pi":
       return [MODEL_FIELD];

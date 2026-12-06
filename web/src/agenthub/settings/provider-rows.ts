@@ -1,12 +1,12 @@
 // @ts-nocheck -- pure provider model migrated unchanged and covered by tests.
-// Pure model for the simplified provider settings: exactly four built-in
+// Pure model for the simplified provider settings: fixed built-in
 // provider rows whose availability is detected from the executable, not from
 // a user-controlled switch. Provider add/delete intentionally does not exist
 // in this layer; the executable command can be overridden for installations
 // launched outside a shell environment.
 // Unit tested with node --test.
 
-// BUILTIN_PROVIDERS lists the four user-recognizable built-in integrations in
+// BUILTIN_PROVIDERS lists the user-recognizable built-in integrations in
 // display order. The ids match the canonical provider ids of the daemon
 // config; Pi can connect to multiple model providers through its runtime.
 export const BUILTIN_PROVIDERS = [
@@ -14,13 +14,14 @@ export const BUILTIN_PROVIDERS = [
   { id: "kimi", name: "Kimi", description: "Kimi Code CLI over the ACP protocol." },
   { id: "pi", name: "Pi", description: "Pi Coding Agent runtime supporting multiple providers over JSON-RPC." },
   { id: "opencode", name: "OpenCode", description: "OpenCode CLI over the ACP protocol." },
+  { id: "agy", name: "AGY", description: "Antigravity CLI over the ACP protocol." },
 ];
 
 export function isBuiltinProvider(id) {
   return BUILTIN_PROVIDERS.some((provider) => provider.id === id);
 }
 
-// buildProviderRows derives the four provider row descriptors from the daemon
+// buildProviderRows derives the provider row descriptors from the daemon
 // config and the availability probes. A provider is available whenever its
 // executable resolves: the daemon probes the configured command or falls back
 // to PATH and common install directories. `command` is the user-configured

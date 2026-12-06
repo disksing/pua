@@ -156,6 +156,7 @@ func startGate(t *testing.T, root, cwd string) *daemon {
 		"AGENTHUB_KIMI_CLI="+providerBinary,
 		"AGENTHUB_PI_CLI=missing-pi",
 		"AGENTHUB_OPENCODE_CLI=missing-opencode",
+		"AGENTHUB_AGY_CLI=missing-agy",
 	)
 	command.Stdout = stdout
 	command.Stderr = stderr
@@ -183,7 +184,7 @@ func filteredEnvironment() []string {
 		key, _, _ := strings.Cut(value, "=")
 		switch key {
 		case "AGENTHUB_HOME", "HOME", "AGENTHUB_CODEX_CLI", "AGENTHUB_KIMI_CLI",
-			"AGENTHUB_PI_CLI", "AGENTHUB_OPENCODE_CLI":
+			"AGENTHUB_PI_CLI", "AGENTHUB_OPENCODE_CLI", "AGENTHUB_AGY_CLI":
 			continue
 		}
 		result = append(result, value)

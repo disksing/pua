@@ -72,6 +72,8 @@ func ListModels(ctx context.Context, provider config.Provider) ([]Model, error) 
 		return listKimiModels(ctx, command)
 	case "opencode":
 		return listOpenCodeModels(ctx, command)
+	case "agy":
+		return listAGYModels(ctx, command)
 	default:
 		return nil, modelError(ModelErrUnavailable, "model enumeration is not supported for provider type %q", provider.Type)
 	}
@@ -312,6 +314,25 @@ func listKimiModels(ctx context.Context, command string) ([]Model, error) {
 		}
 		id, _ := key.(string)
 		models = append(models, Model{ID: id, Label: entry.DisplayName})
+	}
+	return dedupeModels(models), nil
+}
+
+func listAGYModels(ctx context.Context, command string) ([]Model, error) {
+	output, err := runListCommand(ctx, command, "models")
+	if err != nil {
+		return nil, err
+	}
+	var models []Model
+	for _, line := range strings.Split(string(output), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		id, label, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "\t")
+		if !ok || id == "" || strings.ContainsAny(id, " \r") || strings.Contains(label, "\t") {
+			return nil, modelError(ModelErrUpstream, "agy models returned an invalid model row")
+		}
+		models = append(models, Model{ID: id, Label: strings.TrimSpace(label)})
 	}
 	return dedupeModels(models), nil
 }

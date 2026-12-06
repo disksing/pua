@@ -1,7 +1,7 @@
 # AgentHub HTTP API Reference
 
 AgentHub is a local agent launcher and session hub. A single Go daemon manages
-the agents installed on the machine (Codex, Kimi, Pi/Grok, OpenCode) and
+the agents installed on the machine (Codex, Kimi, Pi/Grok, OpenCode, AGY) and
 exposes configuration, session management, approvals and event streams to the
 Web UI, the CLI and any other HTTP client through one HTTP JSON + SSE API.
 
@@ -181,7 +181,7 @@ unique case-insensitively after trimming, at most 80 characters), a
 `providerId` naming one configured provider, and provider-specific `options`.
 There are no agent ids, agent profiles or tag-based routing; creating a
 session always requires an explicit agent name. The built-in provider ids
-are `codex`, `kimi`, `pi` and `opencode`; a provider is available whenever
+are `codex`, `kimi`, `pi`, `opencode` and `agy`; a provider is available whenever
 its executable resolves (from its configured `command`, or automatically
 from PATH and common install directories), and an unavailable provider
 makes its agents unavailable for new work without disturbing sessions that
@@ -352,7 +352,7 @@ only writer) and applies it in memory.
 ```
 
 - **Constraints:** provider `id` unique and `type` one of `codex`, `kimi`,
-  `pi`, `opencode`; agent `name` required, at most 80 characters, unique
+  `pi`, `opencode`, `agy`; agent `name` required, at most 80 characters, unique
   case-insensitively after trimming; every agent's `providerId` must
   reference a configured provider. An agent's optional `environment` map is
   merged into the Provider process environment when a session starts or
@@ -391,7 +391,7 @@ override so the provider falls back to automatic detection from PATH and
 common install directories. A built-in provider missing from an old
 configuration is created with its canonical defaults.
 
-- **Path parameters:** `id` — one of `codex`, `kimi`, `pi`, `opencode`.
+- **Path parameters:** `id` — one of `codex`, `kimi`, `pi`, `opencode`, `agy`.
 - **Request body:** `{"command": "/opt/homebrew/bin/kimi"}` — `command` is
   required and may be empty.
 - **Success `200`:** `{"provider": {"id", "name", "type", "command?"}}`.
@@ -464,7 +464,7 @@ provider CLI process and can take several seconds; the whole request is
 bounded by a 45-second timeout. Results are cached until the configuration
 changes.
 
-- **Path parameters:** `id` — one of `codex`, `kimi`, `pi`, `opencode`.
+- **Path parameters:** `id` — one of `codex`, `kimi`, `pi`, `opencode`, `agy`.
 - **Success `200`:** `{"provider": {"id", "name", "type"}, "models": [...]}`;
   each model is `{"id", "label", "default?"}`, where `id` is the value the
   agent `model` option accepts. An empty `models` array is a valid result.
@@ -1028,7 +1028,9 @@ trust semantics from that payload.
     unchanged in meaning and is never interpreted by AgentHub.
   - `steer` (optional) — inject the message into the currently active turn
     instead of starting a new one. Providers that cannot steer an active
-    prompt (the ACP providers: Kimi and OpenCode) reject steer requests.
+    prompt (Kimi and OpenCode) reject steer requests. AGY accepts ordinary
+    steer via a second `session/prompt` on the active ACP session. The Turn
+    ends once all overlapping prompt requests have settled.
   - `messageId` (optional) — caller-stable idempotency key for this Session.
     Once the canonical input is durable, concurrent retries and retries after
     daemon restart never append it again. They return success immediately only

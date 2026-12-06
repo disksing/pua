@@ -95,7 +95,7 @@ Use "agenthub help <command>" or "agenthub <command> --help" for details.
 
 Core concepts:
   Provider   Adapter for a local agent runtime or protocol (Codex
-             app-server, Kimi/OpenCode ACP, Pi RPC). Providers are declared
+             app-server, AGY/Kimi/OpenCode ACP, Pi RPC). Providers are declared
              in the config file and probed for executable availability.
   Agent      A named, runnable configuration bound to one provider. Its
              name is required and unique (case-insensitively) and is the
@@ -138,6 +138,7 @@ Environment:
   AGENTHUB_ENDPOINT     Daemon endpoint used by the CLI (skips server.json)
   AGENTHUB_CODEX_CLI    Override the Codex executable
   AGENTHUB_OPENCODE_CLI Override the OpenCode executable
+  AGENTHUB_AGY_CLI      Override the AGY executable
   AGENTHUB_KIMI_CLI     Override the Kimi executable
   AGENTHUB_PI_CLI       Override the Pi executable
 

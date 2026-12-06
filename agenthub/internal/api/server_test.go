@@ -730,7 +730,7 @@ func TestPutConfigRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := configBody.Config
-	if len(cfg.AgentProviders) != 2 || len(cfg.Agents) != 2 {
+	if len(cfg.AgentProviders) != 3 || cfg.AgentProviders[2].ID != "agy" || len(cfg.Agents) != 2 {
 		t.Fatalf("unexpected config after save: %+v", cfg)
 	}
 	if cfg.Agents[1].Options["model"] != "m" {
@@ -753,10 +753,10 @@ func TestPutConfigRoundTrip(t *testing.T) {
 		t.Fatalf("GET /v1/agents does not reflect saved config: %+v", agentsBody)
 	}
 	// Every provider is probed, regardless of whether its executable resolves.
-	if len(agentsBody.Probes) != 2 || agentsBody.Probes[0].ProviderID != "provider" || agentsBody.Probes[1].ProviderID != "second" {
+	if len(agentsBody.Probes) != 3 || agentsBody.Probes[0].ProviderID != "agy" || agentsBody.Probes[1].ProviderID != "provider" || agentsBody.Probes[2].ProviderID != "second" {
 		t.Fatalf("unexpected probes after save: %+v", agentsBody.Probes)
 	}
-	if agentsBody.Probes[0].Available || agentsBody.Probes[1].Available {
+	if agentsBody.Probes[1].Available || agentsBody.Probes[2].Available {
 		t.Fatalf("missing executables must probe unavailable: %+v", agentsBody.Probes)
 	}
 }

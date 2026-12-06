@@ -86,10 +86,11 @@ func Load(path string) (Config, error) {
 	if cfg.Version != 1 {
 		return Config{}, fmt.Errorf("unsupported config version %d; expected 1", cfg.Version)
 	}
+	cfg = cfg.WithDefaults()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
-	return cfg.WithDefaults(), nil
+	return cfg, nil
 }
 
 func Save(path string, cfg Config) error {
@@ -146,7 +147,7 @@ func (c Config) Validate() error {
 			return fmt.Errorf("duplicate provider %q", value.ID)
 		}
 		switch value.Type {
-		case "codex", "opencode", "kimi", "pi":
+		case "codex", "opencode", "kimi", "pi", "agy":
 		default:
 			return fmt.Errorf("provider %q has unsupported type %q", value.ID, value.Type)
 		}
@@ -197,7 +198,7 @@ func validateEnvironment(environment map[string]string) error {
 	return nil
 }
 
-// BuiltinProviders returns the canonical definitions of the four built-in
+// BuiltinProviders returns the canonical definitions of the built-in
 // providers in display order. The Web settings UI exposes exactly these with
 // their availability probes and executable paths; other providers remain
 // manageable only through the config file.
@@ -207,6 +208,7 @@ func BuiltinProviders() []Provider {
 		{ID: "kimi", Name: "Kimi Code", Type: "kimi"},
 		{ID: "pi", Name: "Pi Coding Agent", Type: "pi"},
 		{ID: "opencode", Name: "OpenCode", Type: "opencode"},
+		{ID: "agy", Name: "AGY", Type: "agy"},
 	}
 }
 
@@ -289,11 +291,18 @@ func validQuotaInterval(seconds int) bool {
 	return seconds == 30 || seconds == 60 || seconds == 300
 }
 
-// WithDefaults fills the default Magpie settings if they are omitted.
+// WithDefaults supplies settings introduced after the original config format.
 func (c Config) WithDefaults() Config {
 	if c.Magpie == (Magpie{}) {
 		c.Magpie = Defaults().Magpie
 	}
+	for _, provider := range c.AgentProviders {
+		if provider.ID == "agy" {
+			return c
+		}
+	}
+	agy, _ := BuiltinProvider("agy")
+	c.AgentProviders = append(c.AgentProviders[:len(c.AgentProviders):len(c.AgentProviders)], agy)
 	return c
 }
 
@@ -447,11 +456,11 @@ func ResolveProviderCommand(provider Provider) (string, error) {
 }
 
 func providerCommand(providerType string) string {
-	env := map[string]string{"codex": "AGENTHUB_CODEX_CLI", "opencode": "AGENTHUB_OPENCODE_CLI", "kimi": "AGENTHUB_KIMI_CLI", "pi": "AGENTHUB_PI_CLI"}[providerType]
+	env := map[string]string{"codex": "AGENTHUB_CODEX_CLI", "opencode": "AGENTHUB_OPENCODE_CLI", "kimi": "AGENTHUB_KIMI_CLI", "pi": "AGENTHUB_PI_CLI", "agy": "AGENTHUB_AGY_CLI"}[providerType]
 	if value := strings.TrimSpace(os.Getenv(env)); value != "" {
 		return value
 	}
-	return map[string]string{"codex": "codex", "opencode": "opencode", "kimi": "kimi", "pi": "pi"}[providerType]
+	return map[string]string{"codex": "codex", "opencode": "opencode", "kimi": "kimi", "pi": "pi", "agy": "agy"}[providerType]
 }
 
 func resolveCommand(command, providerType string) (string, error) {

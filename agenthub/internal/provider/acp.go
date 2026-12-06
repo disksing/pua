@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/disksing/pua/agenthub/internal/semantic"
 )
@@ -14,11 +15,18 @@ type acpSession struct {
 	rpc          *jsonRPC
 	sessionID    string
 	prompts      asyncOperations
+	promptMu     sync.Mutex
+	pending      int
+	sequence     int
+	resultIndex  int
+	result       rpcResult
 	capabilities struct {
 		LoadSession         bool                       `json:"loadSession"`
 		SessionCapabilities map[string]json.RawMessage `json:"sessionCapabilities"`
 	}
 }
+
+var ErrAGYTurnEnded = errors.New("AGY prompt ended before steer could be delivered")
 
 type acpSessionResult struct {
 	SessionID     string `json:"sessionId"`
@@ -125,6 +133,12 @@ func (a *acpSession) configure(session acpSessionResult) error {
 	if a.options.Provider.Type == "kimi" && wanted["mode"] == "build" {
 		wanted["mode"] = "yolo"
 	}
+	if a.options.Provider.Type == "agy" && wanted["model"] != "" {
+		if _, err := a.startRequest("session/set_model", map[string]any{"sessionId": session.SessionID, "modelId": wanted["model"]}); err != nil {
+			return err
+		}
+		delete(wanted, "model")
+	}
 	for _, option := range session.ConfigOptions {
 		value := wanted[option.Category]
 		if value == "" {
@@ -159,11 +173,7 @@ func (a *acpSession) startRequest(method string, params any) (json.RawMessage, e
 }
 
 func (a *acpSession) Prompt(text string, steer bool) error {
-	return a.prompt(text, steer)
-}
-
-func (a *acpSession) prompt(text string, steer bool) error {
-	if steer {
+	if steer && a.options.Provider.Type != "agy" {
 		return errors.New("ACP does not support steering an active prompt")
 	}
 	if a.sessionID == "" {
@@ -172,24 +182,51 @@ func (a *acpSession) prompt(text string, steer bool) error {
 	if !a.prompts.begin() {
 		return errors.New("ACP provider process is stopping")
 	}
-	go func() {
-		defer a.prompts.done()
-		// session/prompt covers the complete provider turn. Its duration is
-		// controlled by the provider and explicit Interrupt/Close calls, not
-		// by the short operational request deadline.
-		result, err := a.rpc.requestLongRunning("session/prompt", map[string]any{
-			"sessionId": a.sessionID,
-			"prompt":    []map[string]any{{"type": "text", "text": text}},
-		})
-		event := Event{Type: "provider.turn.completed", Data: map[string]any{"raw": result}, TurnDone: true}
-		if err != nil {
-			event.Type, event.TurnFailed, event.Data = "provider.error", true, map[string]any{"message": err.Error()}
-		}
-		if a.options.Hooks.Event != nil {
-			a.options.Hooks.Event(event)
-		}
-	}()
+	a.promptMu.Lock()
+	defer a.promptMu.Unlock()
+	if steer && a.pending == 0 {
+		a.prompts.done()
+		return ErrAGYTurnEnded
+	}
+	_, reply, err := a.rpc.startRequest("session/prompt", map[string]any{
+		"sessionId": a.sessionID,
+		"prompt":    []map[string]any{{"type": "text", "text": text}},
+	})
+	if err != nil {
+		a.prompts.done()
+		return err
+	}
+	a.pending++
+	a.sequence++
+	go a.finishPrompt(a.sequence, reply)
 	return nil
+}
+
+func (a *acpSession) finishPrompt(index int, reply <-chan rpcResult) {
+	defer a.prompts.done()
+	result := <-reply
+	a.promptMu.Lock()
+	defer a.promptMu.Unlock()
+	var responseError rpcResponseError
+	rejectedSteer := index > 1 && errors.As(result.err, &responseError)
+	if index > a.resultIndex && !rejectedSteer {
+		a.result, a.resultIndex = result, index
+	}
+	if rejectedSteer {
+		a.rpc.emit("provider.error", map[string]any{"message": result.err.Error()})
+	}
+	a.pending--
+	if a.pending != 0 {
+		return
+	}
+	event := Event{Type: "provider.turn.completed", Data: map[string]any{"raw": a.result.data}, TurnDone: true}
+	if err := a.result.err; err != nil {
+		event.Type, event.TurnFailed, event.Data = "provider.error", true, map[string]any{"message": err.Error()}
+	}
+	a.sequence, a.resultIndex, a.result = 0, 0, rpcResult{}
+	if a.options.Hooks.Event != nil {
+		a.options.Hooks.Event(event)
+	}
 }
 
 func (a *acpSession) Interrupt() error {

@@ -150,12 +150,12 @@ type Options struct {
 
 // InputCapabilities returns the provider-independent input behavior of a
 // built-in provider type. ACP-backed Kimi and OpenCode cannot steer an active
-// prompt; Codex app-server and Pi RPC can.
+// prompt; AGY ACP, Codex app-server and Pi RPC can.
 func InputCapabilities(providerType string) session.InputCapabilities {
 	switch strings.ToLower(strings.TrimSpace(providerType)) {
 	case "codex":
 		return session.InputCapabilities{Steer: true, TurnScopedSteer: true}
-	case "pi":
+	case "pi", "agy":
 		return session.InputCapabilities{Steer: true}
 	default:
 		return session.InputCapabilities{}
@@ -170,7 +170,7 @@ func New(options Options) (Session, error) {
 	switch options.Provider.Type {
 	case "codex":
 		return newCodex(command, options), nil
-	case "opencode", "kimi":
+	case "opencode", "kimi", "agy":
 		return newACP(command, options), nil
 	case "pi":
 		return newPi(command, options), nil
@@ -183,6 +183,8 @@ type rpcResult struct {
 	data json.RawMessage
 	err  error
 }
+
+type rpcResponseError struct{ error }
 
 // controlRequestTimeout bounds operational provider requests that should
 // acknowledge promptly. A provider turn is deliberately excluded: it remains
@@ -378,6 +380,28 @@ func (r *jsonRPC) requestLongRunning(method string, params any) (json.RawMessage
 }
 
 func (r *jsonRPC) requestWithTimeout(method string, params any, timeout time.Duration) (json.RawMessage, error) {
+	key, ch, err := r.startRequest(method, params)
+	if err != nil {
+		return nil, err
+	}
+	if timeout <= 0 {
+		result := <-ch
+		return result.data, result.err
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case result := <-ch:
+		return result.data, result.err
+	case <-timer.C:
+		r.mu.Lock()
+		delete(r.waiting, key)
+		r.mu.Unlock()
+		return nil, &RequestTimeoutError{Method: method, Timeout: timeout}
+	}
+}
+
+func (r *jsonRPC) startRequest(method string, params any) (string, <-chan rpcResult, error) {
 	// Registering the request and writing it must be atomic with respect to
 	// close: otherwise close can shut stdin after the request appears in
 	// waiting but before it is written, surfacing a raw write error instead
@@ -387,7 +411,7 @@ func (r *jsonRPC) requestWithTimeout(method string, params any, timeout time.Dur
 	if r.closed {
 		r.mu.Unlock()
 		r.writeMu.Unlock()
-		return nil, errors.New("provider process is closed")
+		return "", nil, errors.New("provider process is closed")
 	}
 	id := r.nextID
 	r.nextID++
@@ -401,29 +425,9 @@ func (r *jsonRPC) requestWithTimeout(method string, params any, timeout time.Dur
 		r.mu.Lock()
 		delete(r.waiting, key)
 		r.mu.Unlock()
-		return nil, err
+		return "", nil, err
 	}
-	if timeout <= 0 {
-		result, ok := <-ch
-		if !ok {
-			return nil, errors.New("provider exited before responding")
-		}
-		return result.data, result.err
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case result, ok := <-ch:
-		if !ok {
-			return nil, errors.New("provider exited before responding")
-		}
-		return result.data, result.err
-	case <-timer.C:
-		r.mu.Lock()
-		delete(r.waiting, key)
-		r.mu.Unlock()
-		return nil, &RequestTimeoutError{Method: method, Timeout: timeout}
-	}
+	return key, ch, nil
 }
 
 func (r *jsonRPC) send(method string, params any) error {
@@ -509,7 +513,7 @@ func (r *jsonRPC) handleJSONRPCLine(line []byte) {
 			return
 		}
 		if raw, ok := envelope["error"]; ok && len(raw) > 0 && string(raw) != "null" {
-			ch <- rpcResult{err: fmt.Errorf("%s", compact(raw))}
+			ch <- rpcResult{err: rpcResponseError{errors.New(compact(raw))}}
 		} else {
 			ch <- rpcResult{data: envelope["result"]}
 		}
@@ -571,6 +575,7 @@ func (r *jsonRPC) finish(processErr error) {
 	}
 	for key, ch := range r.waiting {
 		delete(r.waiting, key)
+		ch <- rpcResult{err: errors.New("provider exited before responding")}
 		close(ch)
 	}
 	r.mu.Unlock()

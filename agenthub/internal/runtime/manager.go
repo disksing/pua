@@ -355,7 +355,11 @@ func (m *Manager) deliverMessageLocked(id string, message session.DurableMessage
 	if readErr != nil {
 		return false
 	}
+	activeSteer := false
 	for _, item := range current {
+		if message.Input.Steer && item.TurnID == message.TurnID && item.EventID < message.EventID {
+			activeSteer = true
+		}
 		if item.EventID == message.EventID && item.Terminal {
 			return true
 		}
@@ -379,7 +383,7 @@ func (m *Manager) deliverMessageLocked(id string, message session.DurableMessage
 			_ = m.recordDelivery(id, message, session.MessageDeliveryCancelled, errors.New("preview turn has ended"))
 			return true
 		}
-	} else {
+	} else if value.Provider != "agy" || !activeSteer {
 		run.setTurn(message.TurnID)
 	}
 	message.StartupAttempts = 0
@@ -387,8 +391,12 @@ func (m *Manager) deliverMessageLocked(id string, message session.DurableMessage
 		m.schedulePendingRetry(id)
 		return false
 	}
-	if err := promptAdapter(run.adapter, message.Input); err != nil {
-		if message.Input.ExpectedTurnID != "" {
+	steer := message.Input.Steer
+	if value.Provider == "agy" {
+		steer = activeSteer
+	}
+	if err := promptAdapter(run.adapter, message.Input, steer); err != nil {
+		if message.Input.ExpectedTurnID != "" || errors.Is(err, provider.ErrAGYTurnEnded) {
 			// Previews are advisory: never replay an ambiguous provider response
 			// into a later turn. The business input remains queued in PUA.
 			m.recordDelivery(id, message, session.MessageDeliveryCancelled, err)
@@ -485,7 +493,7 @@ func (m *Manager) schedulePendingRetry(id string) {
 	}()
 }
 
-func promptAdapter(adapter provider.Session, input session.MessageInput) error {
+func promptAdapter(adapter provider.Session, input session.MessageInput, steer bool) error {
 	text, err := provider.PromptText(input)
 	if err != nil {
 		return err
@@ -497,7 +505,7 @@ func promptAdapter(adapter provider.Session, input session.MessageInput) error {
 		}
 		return scoped.SteerActive(text)
 	}
-	return adapter.Prompt(text, input.Steer)
+	return adapter.Prompt(text, steer)
 }
 
 func (m *Manager) Interrupt(id string) error {

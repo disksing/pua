@@ -11,6 +11,7 @@ import { formatToolCallCount, normalizeToolCallCount } from "./tool-group";
 // expands Turns bottom-up only until the viewport is filled, so a large
 // summary page would mostly fetch metadata nobody scrolls to.
 const HISTORY_LIMIT = 5;
+const MAX_HISTORY_PAGE_SIZE = 100;
 const EVENT_LIMIT = 250;
 const STREAM_BATCH_WINDOW_MS = 80;
 const STATUS_SYNC_INTERVAL_MS = 2000;
@@ -211,7 +212,7 @@ export class ChatSessionController {
     }
   }
 
-  async loadOlder(): Promise<boolean> {
+  async loadOlder(limit = HISTORY_LIMIT): Promise<boolean> {
     const context = this.activeContext();
     if (!context || context.loadingOlder || !context.hasMoreBefore || !context.nextCursor) return false;
     const generation = context.requestGeneration;
@@ -220,7 +221,7 @@ export class ChatSessionController {
     context.error = "";
     this.emit();
     try {
-      const page = await this.api.latest<ResourceHistoryPage>(historyPath(context, cursor, this.generationHeadersSince?.()), { scope: requestScope(context, "older") });
+      const page = await this.api.latest<ResourceHistoryPage>(historyPath(context, cursor, undefined, limit), { scope: requestScope(context, "older") });
       if (!this.isCurrent(context, generation)) return false;
       this.mergePage(context, page);
       return page.segments.some((segment) => segment.turns?.length || segment.gap);
@@ -355,6 +356,7 @@ export class ChatSessionController {
     const context = this.activeContext();
     if (!context) return emptySnapshot();
     return {
+      generationBackfillSize: generationBackfillSize(context),
       completedTurnNumber: context.completedTurnNumber,
       identity: context.key,
       workspaceId: context.workspaceId,
@@ -1038,8 +1040,26 @@ function resourceBase(context: ResourceChatContext): string {
   return `/api/workspaces/${encodeURIComponent(context.workspaceId)}/resources/${encodeURIComponent(context.resourceId)}`;
 }
 
-function historyPath(context: ResourceChatContext, cursor = "", headerRange?: string): string {
-  const query = new URLSearchParams({ limit: String(HISTORY_LIMIT) });
+// The cursor follows the oldest loaded segment. Fetch its remaining Turns and
+// the advertised older generations in bounded pages, without requesting more headers.
+function generationBackfillSize(context: ResourceChatContext): number {
+  if (!context.hasMoreBefore || !context.generationHeaders.size) return 0;
+  let oldest: ResourceHistorySegment | undefined;
+  for (const segment of context.segments.values()) {
+    if (!oldest || segment.generation.generation < oldest.generation.generation) oldest = segment;
+  }
+  if (!oldest) return 0;
+  let missing = 0;
+  for (const header of context.generationHeaders.values()) {
+    if (header.generation < oldest.generation.generation) missing += header.turnTotals?.count ?? 1;
+  }
+  if (!missing && !context.generationHeaders.has(oldest.generation.generationId)) return 0;
+  if (!oldest.gap) missing += Math.max(0, (oldest.generation.turnTotals?.count ?? 0) - oldest.turns.length);
+  return Math.min(missing, MAX_HISTORY_PAGE_SIZE);
+}
+
+function historyPath(context: ResourceChatContext, cursor = "", headerRange?: string, limit = HISTORY_LIMIT): string {
+  const query = new URLSearchParams({ limit: String(limit) });
   if (cursor) query.set("cursor", cursor);
   if (headerRange) query.set("generationHeadersSince", headerRange);
   return `${resourceBase(context)}/history/turns?${query}`;

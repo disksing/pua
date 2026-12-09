@@ -72,6 +72,13 @@
   let previousPending = new Set<string>();
   const firstHeading = $derived(sections.find(section => section.generation)?.generation);
 
+  $effect(() => {
+    const size = snapshot.generationBackfillSize;
+    if (visible && size && snapshot.loaded && !snapshot.loading && !snapshot.loadingOlder && !snapshot.error) {
+      untrack(() => void loadOlder(size));
+    }
+  });
+
   let requestedMessageTime = Infinity;
   $effect(() => {
     if (!visible || !snapshot.loaded || !snapshot.hasMoreBefore || earliestMessage >= requestedMessageTime) return;
@@ -187,15 +194,15 @@
     });
   }
 
-  async function loadOlder() {
-    onInspect();
+  async function loadOlder(size?: number) {
+    if (!size) onInspect();
     const scroll = root.closest<HTMLElement>("#chatTimeline");
-    if (!scroll) {
-      await controller.loadOlder();
+    if (!scroll || (size && followTail)) {
+      await controller.loadOlder(size);
       return;
     }
     const restore = captureChatAnchor(scroll, root);
-    await controller.loadOlder();
+    await controller.loadOlder(size);
     await tick();
     if (root.isConnected) restore();
   }
@@ -318,7 +325,7 @@
   {#if snapshot.hasMoreBefore || legacy}
     <div class="history-actions">
       {#if snapshot.hasMoreBefore}
-        <button type="button" class="ghost-button" disabled={snapshot.loadingOlder} onclick={loadOlder}>
+        <button type="button" class="ghost-button" disabled={snapshot.loadingOlder} onclick={() => loadOlder()}>
           <Icon name="chevrons-up" />{snapshot.loadingOlder ? "Loading older Turns…" : "Load older Turns"}
         </button>
       {/if}

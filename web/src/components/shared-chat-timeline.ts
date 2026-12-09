@@ -135,19 +135,23 @@ export function timelineSections(messages: SharedChatMessage[], blocks: Conversa
   }
   rows.push(...generations.values());
   const order = { generation: 0, message: 1, history: 2, gap: 2, session: 2 };
-  rows.sort((left, right) => left.time - right.time || order[left.kind] - order[right.kind]);
-  const sections: TimelineSection[] = [];
-  let section: TimelineSection = { key: "before-generations", rows: [] };
+  rows.sort((left, right) => left.time - right.time || order[left.kind] - order[right.kind]
+    || (left.kind === "generation" && right.kind === "generation" ? left.generation.generation - right.generation.generation : 0));
+  const before: TimelineSection = { key: "before-generations", rows: [] };
+  const sections = new Map<string, TimelineSection>();
+  let current = before;
   for (const row of rows) {
     if (row.kind === "generation") {
-      if (section.generation || section.rows.length) sections.push(section);
-      section = { key: row.key, generation: row.generation, rows: [] };
+      current = { key: row.key, generation: row.generation, rows: [] };
+      sections.set(row.generation.generationId, current);
+    } else if (row.kind === "message") {
+      current.rows.push(row);
     } else {
-      section.rows.push(row);
+      // Each block's boundary is at or before the block, even across clock skew.
+      sections.get(row.block.generation.generationId)!.rows.push(row);
     }
   }
-  if (section.generation || section.rows.length) sections.push(section);
-  return sections;
+  return before.rows.length ? [before, ...sections.values()] : [...sections.values()];
 }
 
 function timestamp(value?: string): number {

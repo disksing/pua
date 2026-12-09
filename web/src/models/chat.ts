@@ -307,6 +307,7 @@ export interface TimelineItem {
 }
 
 export interface ChatContextSnapshot {
+  generationBackfillSize?: number;
   generationHeaders?: ResourceHistoryGeneration[];
   completedTurnNumber?: number;
   identity: string;

@@ -4610,10 +4610,10 @@ test("keeps whole-Generation statistics and hands the sticky marker across three
   }));
   const segments = generations.map(generation => {
     const index = generation.generation - 36;
-    return { generation, turns: Array.from({ length: 5 }, (_, turnIndex) => ({
+    return { generation, turns: Array.from({ length: index * 10 }, (_, turnIndex) => ({
       generation, reference: `sticky-${index}-${turnIndex}`, turnId: `turn-${index}-${turnIndex}`,
       triggerRole: "system", closed: true, status: "completed", eventCount: 2,
-      startedAt: stamp(index * 100 + 2 + turnIndex * 4), startEventId: 20 * turnIndex + 1, lastEventId: 20 * turnIndex + 2,
+      startedAt: stamp(index * 100 + 2 + turnIndex), startEventId: 20 * turnIndex + 1, lastEventId: 20 * turnIndex + 2,
     })) };
   });
   const messages = [1, 2, 3].flatMap(generation => Array.from({ length: 20 }, (_, index) => ({
@@ -4648,14 +4648,23 @@ test("keeps whole-Generation statistics and hands the sticky marker across three
       const headersSince = url.searchParams.get("generationHeadersSince");
       const generationHeaders = !singleGeneration && !cursor && headersSince
         ? (Date.parse(headersSince) < Date.parse(generations[1].createdAt) ? generations.slice(0, 2) : [generations[1]]) : [];
-      return json(route, { segments: cursor ? segments : [segments[2]], generationHeaders,
-        page: { hasMore: !singleGeneration && !cursor, nextCursor: cursor || singleGeneration ? "" : "sticky-earlier" } });
+      if (cursor === "sticky-middle") return json(route, {
+        segments: [{ ...segments[2], turns: segments[2].turns.slice(0, -5) }, segments[1]], page: { hasMore: true, nextCursor: "sticky-earlier" },
+      });
+      if (cursor === "sticky-earlier") return json(route, {
+        segments: [segments[0]], page: { hasMore: true, nextCursor: "outside-chat" },
+      });
+      if (cursor === "outside-chat") return json(route, { segments: [{
+        generation: { ...generations[0], generation: 36, generationId: "outside-chat", createdAt: stamp(0) },
+        turns: [], gap: { code: "session_missing", message: "No older session", retryable: false },
+      }], page: { hasMore: false } });
+      return json(route, { segments: [{ ...segments[2], turns: segments[2].turns.slice(-5) }], generationHeaders,
+        page: { hasMore: !singleGeneration, nextCursor: singleGeneration ? "" : "sticky-middle" } });
     }
     return route.fallback();
   });
   const chat = page.locator("#chatTimeline");
   const marker = (generation: number) => chat.locator(`[data-generation-id="sticky-${generation}"]`);
-  const older = chat.getByRole("button", { name: "Load older Turns", exact: true });
   const navigate = (id: string) => chat.evaluate((scroll, message) => {
     const row = scroll.querySelector<HTMLElement>(`[data-chat-row="message:${message}"]`)!;
     scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 60;
@@ -4735,7 +4744,7 @@ test("keeps whole-Generation statistics and hands the sticky marker across three
   await expect(marker(2).locator("[data-generation-duration]")).toHaveText("2m 2s execution");
   await expect(marker(2)).toContainText("Generation 38");
   await expect(marker(3)).toContainText("Generation 39");
-  await expect(chat.locator('[data-turn-chip^="sticky-2:"]')).toHaveCount(0);
+  await expect(chat.locator('[data-turn-chip^="sticky-2:"]')).toHaveCount(20);
   await expect(chat.getByText("Generation 2 message 10", { exact: true })).toBeAttached();
   await navigate("sticky-msg-2-10");
   await expect.poll(() => pinned(2)).toBe(true);
@@ -4748,7 +4757,19 @@ test("keeps whole-Generation statistics and hands the sticky marker across three
   await expect.poll(() => olderChatPages).toBe(1);
   await expect(chat.getByText("Generation 1 message 0", { exact: true })).toBeAttached();
   await expect(marker(1)).toContainText("Generation 37");
-  await expect(chat.locator('[data-turn-chip^="sticky-1:"]')).toHaveCount(0);
+  await expect(chat.locator('[data-turn-chip^="sticky-1:"]')).toHaveCount(10);
+  await expect.poll(() => historyCursors).toEqual(["sticky-middle", "sticky-earlier"]);
+  for (const generation of [1, 2, 3]) {
+    const owners = await chat.locator(`[data-turn-chip^="sticky-${generation}:"]`).evaluateAll(chips => chips.map(chip => {
+      let sibling = chip.previousElementSibling;
+      while (sibling && !sibling.hasAttribute("data-generation-heading")) sibling = sibling.previousElementSibling;
+      return sibling?.getAttribute("data-generation-heading");
+    }));
+    expect(owners).toEqual(Array(generation * 10).fill(`generation:sticky-${generation}`));
+    await expect(marker(generation)).toHaveCount(1);
+    await expect(marker(generation).locator("[data-generation-turn-count]")).toHaveText(`${generation * 10} Turns`);
+  }
+  const older = chat.getByRole("button", { name: "Load older Turns", exact: true });
   const hit = await older.evaluate(element => {
     element.scrollIntoView({ block: "nearest" });
     const box = element.getBoundingClientRect();
@@ -4757,11 +4778,8 @@ test("keeps whole-Generation statistics and hands the sticky marker across three
   });
   expect(hit.target).toBe(true);
   await page.mouse.click(hit.x, hit.y);
-  await expect.poll(() => historyCursors).toEqual(["sticky-earlier"]);
-  for (const generation of [1, 2, 3]) {
-    await expect(marker(generation)).toHaveCount(1);
-    await expect(marker(generation).locator("[data-generation-turn-count]")).toHaveText(`${generation * 10} Turns`);
-  }
+  await expect(chat.getByText("No older session")).toBeVisible();
+  expect(historyCursors).toEqual(["sticky-middle", "sticky-earlier", "outside-chat"]);
   for (const viewport of viewports) {
     await page.setViewportSize(viewport);
     await crossBoundary(1);

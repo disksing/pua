@@ -1,3 +1,4 @@
+import { DEFAULT_WORKSPACE_ICON } from "../models/workspace-icons";
 import type { NotificationPreferences } from "../models/settings";
 import type { NotificationRecord, NotificationSettings } from "./notification-types";
 
@@ -72,7 +73,7 @@ export function createNotificationDelivery(dependencies: NotificationDeliveryDep
   function sendBrowser(record: NotificationRecord): void {
     if (!dependencies.settings().browser || notificationPermission() !== "granted") return;
     try {
-      const notification = new window.Notification(notificationDisplayTitle(record), { body: notificationDisplayBody(record), tag: `pua-${record.marker}`, icon: "/favicon.svg" });
+      const notification = new window.Notification(notificationDisplayTitle(record), { body: notificationDisplayBody(record), tag: `pua-${record.marker}`, icon: DEFAULT_WORKSPACE_ICON.src });
       notification.onclick = () => {
         try { window.focus(); } catch (_) {}
         void dependencies.navigate(record).catch((error) => console.warn("notification navigation failed", error));

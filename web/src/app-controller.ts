@@ -291,7 +291,7 @@ const settingsController = createSettingsController({
 		clearResourceDetailState();
 		publishViewModels();
 	},
-	renderWorkspace: renderWorkspaceSelect,
+	renderWorkspace: renderAppShell,
 	renderAgentViews: () => { applyAgentConfig(); renderChatComposer(); },
 	toast
 });
@@ -539,7 +539,7 @@ async function refreshServerSettings(): Promise<void> {
 	controllerState.config = configWithAgentHubCatalog(base, agentHub);
 	controllerState.settingsRevision = String(base.revision || "");
 	applyAgentConfig();
-	renderWorkspaceSelect();
+	renderAppShell();
 	await settingsController.externalSync();
 }
 
@@ -567,7 +567,7 @@ async function load() {
 	applyAgentConfig();
 	setActiveWorkspace(workspaceExists(route.workspaceId) ? route.workspaceId || "" : controllerState.config?.activeId || controllerState.config?.workspaces[0]?.id || "");
 	controllerState.selectedId = route.resourceId || "workspace";
-	renderWorkspaceSelect();
+	renderAppShell();
 	if (controllerState.activeWorkspaceId) {
 		initializeNotificationState(controllerState.activeWorkspaceId);
 		if (await resolveWorkspaceIdentity()) {
@@ -795,22 +795,6 @@ function isCurrentWorkspaceView(workspaceId: string, navigationVersion: number, 
 function isCurrentAutoRefresh(workspaceId: string, navigationVersion: number, refreshVersion: number): boolean {
 	return isCurrentWorkspaceView(workspaceId, navigationVersion) && refreshVersion === controllerState.autoRefreshVersion;
 }
-function updateWorkspaceFavicon(workspace: { icon?: string } | null | undefined): void {
-	const option = workspaceIconOption(workspace);
-	let link = document.querySelector<HTMLLinkElement>("link[rel=\"icon\"]");
-	if (!link) {
-		link = document.createElement("link");
-		link.rel = "icon";
-		document.head.appendChild(link);
-	}
-	link.type = "type" in option ? String(option.type || "image/png") : "image/png";
-	link.href = option.faviconSrc || option.src;
-}
-function renderWorkspaceSelect() {
-	const active = controllerState.config?.workspaces?.find((workspace) => workspace.id === controllerState.activeWorkspaceId);
-	updateWorkspaceFavicon(active);
-	renderAppShell();
-}
 function appShellResourceModel(item: ResourceRecord, kind: "project" | "task", projectId = ""): ShellResourceItem {
 	const taskState = kind === "task" ? taskWorkflowState(item) : resourceNavigationState(item);
 	const expanded = kind === "project" && isProjectExpanded(item.id);
@@ -979,7 +963,7 @@ async function switchWorkspace(id: string): Promise<void> {
 	if (!workspaceExists(id)) return;
 	controllerState.workspaceMenuOpen = false;
 	if (id === controllerState.activeWorkspaceId) {
-		renderWorkspaceSelect();
+		renderAppShell();
 		return;
 	}
 	rowActionContextVersion++;
@@ -1002,7 +986,7 @@ async function switchWorkspace(id: string): Promise<void> {
 	initializeNotificationState(id);
 	closeCreateDialog();
 	resetAgentState();
-	renderWorkspaceSelect();
+	renderAppShell();
 	controllerState.currentUserName = "";
 	controllerState.userGate = { mode: "", suggestedUserName: "", missingUserName: "" };
 	if (!await resolveWorkspaceIdentity(id)) return;
@@ -2250,7 +2234,7 @@ async function handleHistoryNavigation(pathname: string): Promise<void> {
 		initializeNotificationState(controllerState.activeWorkspaceId);
 	}
 	if (workspaceChanged) resetAgentState();
-	renderWorkspaceSelect();
+	renderAppShell();
 	if (workspaceChanged) {
 		controllerState.currentUserName = "";
 		controllerState.userGate = { mode: "", suggestedUserName: "", missingUserName: "" };

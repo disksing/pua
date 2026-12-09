@@ -29,8 +29,8 @@ function model(overrides: Partial<AppShellModel> = {}): AppShellModel {
     identity: "workspace-a", loading: false, error: "", version: "v0.1.0", activeWorkspaceId: "workspace-a", workspaceName: "Workspace A",
     userGate: { mode: "", users: [], suggestedUserName: "", missingUserName: "" },
     workspaces: [
-      { id: "workspace-a", name: "Workspace A", path: "/tmp/a", iconSrc: "/favicon.svg" },
-      { id: "workspace-b", name: "Workspace B", path: "/tmp/b", iconSrc: "/favicon.svg" },
+      { id: "workspace-a", name: "Workspace A", path: "/tmp/a", iconSrc: "/workspace-icons/pua.png" },
+      { id: "workspace-b", name: "Workspace B", path: "/tmp/b", iconSrc: "/workspace-icons/pua.png" },
     ],
     projects: [resource("project-a", "Project A"), resource("project-b", "Project B")], treeEditing: false, treeFilter: "all",
     doctor: { checking: false, complete: true, summary: { errors: 0, warnings: 0 }, workspaces: [] },
@@ -55,7 +55,7 @@ function dragEvent(type: string, clientY = 0): Event {
 }
 
 describe("AppShell", () => {
-  it("uses the transparent yellow umbrella for the PUA brand and default workspace icon", async () => {
+  it("uses the PUA artwork for the PUA brand and default workspace icon", async () => {
     const target = document.body.appendChild(document.createElement("div"));
     const component = mount(AppShell, { target, props: { channel: createModelChannel(model({
       workspaces: [{ id: "workspace-a", name: "Workspace A", path: "/tmp/a", iconSrc: "" }],
@@ -63,8 +63,8 @@ describe("AppShell", () => {
     cleanups.push(() => unmount(component));
     await tick();
 
-    expect(target.querySelector<HTMLImageElement>(".brand-mark img")?.getAttribute("src")).toBe("/workspace-icons/pua-yellow.png");
-    expect(target.querySelector<HTMLImageElement>("#workspaceAvatar img")?.getAttribute("src")).toBe("/workspace-icons/pua-yellow.png");
+    expect(target.querySelector<HTMLImageElement>(".brand-mark img")?.getAttribute("src")).toBe("/workspace-icons/pua.png");
+    expect(target.querySelector<HTMLImageElement>("#workspaceAvatar img")?.getAttribute("src")).toBe("/workspace-icons/pua.png");
   });
 
   it("shows Doctor issues from the brand reminder and refreshes the report", async () => {

@@ -3,6 +3,7 @@
 
   import { onMount, tick, type Snippet } from "svelte";
 
+  import { DEFAULT_WORKSPACE_ICON } from "../models/workspace-icons";
   import Icon from "./Icon.svelte";
   import DoctorDialog from "./DoctorDialog.svelte";
   import type { ModelChannel } from "./model-channel";
@@ -226,7 +227,7 @@
       aria-label="Close navigation"
       onclick={() => model.onMobileSidebar(false)}
     ><Icon name="x" /></button>
-    <div class="brand-mark"><img src="/workspace-icons/pua-yellow.png" alt="" aria-hidden="true" /></div>
+    <div class="brand-mark"><img src={DEFAULT_WORKSPACE_ICON.src} alt="" aria-hidden="true" /></div>
     <div class="brand-copy"><strong>PUA</strong><span>{model.version}</span></div>
     {#if model.doctor.summary.errors + model.doctor.summary.warnings > 0 || model.doctor.error}
       <button

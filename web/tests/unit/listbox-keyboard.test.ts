@@ -191,9 +191,9 @@ describe("WorkspaceSwitcher listbox keyboard navigation", () => {
       mobileSidebarOpen: false,
       activeWorkspaceId: "workspace-a",
       workspaces: [
-        { id: "workspace-a", name: "Workspace A", path: "/tmp/a", iconSrc: "/favicon.svg" },
-        { id: "workspace-b", name: "Workspace B", path: "/tmp/b", iconSrc: "/favicon.svg" },
-        { id: "workspace-c", name: "Workspace C", path: "/tmp/c", iconSrc: "/favicon.svg" },
+        { id: "workspace-a", name: "Workspace A", path: "/tmp/a", iconSrc: "/workspace-icons/pua.png" },
+        { id: "workspace-b", name: "Workspace B", path: "/tmp/b", iconSrc: "/workspace-icons/pua.png" },
+        { id: "workspace-c", name: "Workspace C", path: "/tmp/c", iconSrc: "/workspace-icons/pua.png" },
       ],
       onSwitch: vi.fn(async () => undefined),
       onOpen: vi.fn(async () => undefined),

@@ -29,7 +29,7 @@ export function largeTreeModel(): AppShellModel {
   return {
     identity: "performance-workspace", loading: false, error: "", version: "test", activeWorkspaceId: "performance-workspace", workspaceName: "Performance Workspace",
     userGate: { mode: "", users: [], suggestedUserName: "", missingUserName: "" },
-    workspaces: [{ id: "performance-workspace", name: "Performance Workspace", path: "/tmp/performance", iconSrc: "/favicon.svg" }],
+    workspaces: [{ id: "performance-workspace", name: "Performance Workspace", path: "/tmp/performance", iconSrc: "/workspace-icons/pua.png" }],
     projects, treeEditing: false, treeFilter: "all", doctor: { checking: false, complete: true, summary: { errors: 0, warnings: 0 }, workspaces: [] }, paneSizes: { sidebarWidth: 280, chatWidth: 420, chatHeight: 320 },
     mobile: { sidebarOpen: false }, route: { path: "", revision: 0, replace: true },
     onSwitchWorkspace: noopAsync, onResolveWorkspaceUser: noopAsync, onAddWorkspace: noop, onCreateProject: noop, onCreateTask: noopAsync, onArchive: noopAsync, onOpenSettings: noop, onRefreshDoctor: noopAsync,

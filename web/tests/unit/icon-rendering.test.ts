@@ -56,7 +56,7 @@ function model(overrides: Partial<AppShellModel> = {}): AppShellModel {
   return {
     identity: "workspace-a", loading: false, error: "", version: "v0.1.0", activeWorkspaceId: "workspace-a", workspaceName: "Workspace A",
     userGate: { mode: "", users: [], suggestedUserName: "", missingUserName: "" },
-    workspaces: [{ id: "workspace-a", name: "Workspace A", path: "/tmp/a", iconSrc: "/favicon.svg" }],
+    workspaces: [{ id: "workspace-a", name: "Workspace A", path: "/tmp/a", iconSrc: "/workspace-icons/pua.png" }],
     projects: [], treeEditing: false, treeFilter: "all",
     doctor: { checking: false, complete: true, summary: { errors: 0, warnings: 0 }, workspaces: [] },
     paneSizes: { sidebarWidth: 280, chatWidth: 420, chatHeight: 320 },

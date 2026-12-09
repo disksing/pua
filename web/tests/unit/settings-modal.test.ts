@@ -20,7 +20,7 @@ afterEach(async () => {
     initialTab: "system",
     workspaces: [{ id: "workspace-a", name: "Workspace A", path: "/tmp/a" }],
     activeWorkspaceId: "workspace-a",
-    workspaceIcons: [{ id: "", label: "PUA default", src: "/favicon.svg" }],
+    workspaceIcons: [{ id: "", label: "PUA default", src: "/workspace-icons/pua.png" }],
     workspaceIconSavingId: "",
     suggestedUserName: "ServerUser",
     system: {

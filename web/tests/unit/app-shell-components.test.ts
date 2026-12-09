@@ -75,8 +75,8 @@ describe("AppShell responsibility components", () => {
     const component = mount(WorkspaceSwitcher, { target, props: {
       identity: "workspace-a", mobileSidebarOpen: false, activeWorkspaceId: "workspace-a",
       workspaces: [
-        { id: "workspace-a", name: "Workspace A", path: "/tmp/a", iconSrc: "/favicon.svg" },
-        { id: "workspace-b", name: "Workspace B", path: "/tmp/b", iconSrc: "/favicon.svg" },
+        { id: "workspace-a", name: "Workspace A", path: "/tmp/a", iconSrc: "/workspace-icons/pua.png" },
+        { id: "workspace-b", name: "Workspace B", path: "/tmp/b", iconSrc: "/workspace-icons/pua.png" },
       ],
       onSwitch, onOpen: vi.fn(async () => undefined), onAdd: vi.fn(), onToast,
     } });
@@ -118,7 +118,7 @@ describe("AppShell responsibility components", () => {
     const target = document.body.appendChild(document.createElement("div"));
     const component = mount(WorkspaceSwitcher, { target, props: {
       identity: "workspace-a", mobileSidebarOpen: false, activeWorkspaceId: "workspace-a",
-      workspaces: [{ id: "workspace-a", name, path, iconSrc: "/favicon.svg" }],
+      workspaces: [{ id: "workspace-a", name, path, iconSrc: "/workspace-icons/pua.png" }],
       onSwitch: vi.fn(async () => undefined), onOpen: vi.fn(async () => undefined), onAdd: vi.fn(), onToast: vi.fn(),
     } });
     cleanups.push(() => unmount(component));
@@ -135,7 +135,7 @@ describe("AppShell responsibility components", () => {
     const target = document.body.appendChild(document.createElement("div"));
     const component = mount(WorkspaceSwitcher, { target, props: {
       identity: "workspace-a", mobileSidebarOpen: false, activeWorkspaceId: "workspace-a",
-      workspaces: [{ id: "workspace-a", name: "Workspace A", path: "/tmp/a", iconSrc: "/favicon.svg" }],
+      workspaces: [{ id: "workspace-a", name: "Workspace A", path: "/tmp/a", iconSrc: "/workspace-icons/pua.png" }],
       onSwitch: vi.fn(async () => undefined), onOpen: vi.fn(async () => undefined), onAdd: vi.fn(), onToast: vi.fn(),
     } });
     cleanups.push(() => unmount(component));
@@ -155,7 +155,7 @@ describe("AppShell responsibility components", () => {
     const target = document.body.appendChild(document.createElement("div"));
     const component = mount(WorkspaceSwitcher, { target, props: {
       identity: "workspace-a", mobileSidebarOpen: false, activeWorkspaceId: "workspace-a",
-      workspaces: [{ id: "workspace-a", name: "Workspace A", path: "/tmp/a", iconSrc: "/favicon.svg", status: workingStatus, statusLabel: "Working" }],
+      workspaces: [{ id: "workspace-a", name: "Workspace A", path: "/tmp/a", iconSrc: "/workspace-icons/pua.png", status: workingStatus, statusLabel: "Working" }],
       onSwitch: vi.fn(async () => undefined), onOpen: vi.fn(async () => undefined), onAdd: vi.fn(), onToast: vi.fn(),
     } });
     cleanups.push(() => unmount(component));
@@ -171,7 +171,7 @@ describe("AppShell responsibility components", () => {
     const target = document.body.appendChild(document.createElement("div"));
     const component = mount(WorkspaceSwitcher, { target, props: {
       identity: "workspace-a", mobileSidebarOpen: false, activeWorkspaceId: "workspace-a",
-      workspaces: [{ id: "workspace-a", name: "Workspace A", path: "/tmp/a", iconSrc: "/favicon.svg" }],
+      workspaces: [{ id: "workspace-a", name: "Workspace A", path: "/tmp/a", iconSrc: "/workspace-icons/pua.png" }],
       onSwitch: vi.fn(async () => undefined), onOpen, onAdd: vi.fn(), onToast: vi.fn(),
     } });
     cleanups.push(() => unmount(component));

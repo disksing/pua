@@ -24,15 +24,15 @@ func TestFaviconIsLinkedAndEmbedded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(indexData), `<link rel="icon" type="image/png" href="/workspace-icons/pua-yellow-opaque.png" />`) {
-		t.Fatal("opaque PNG favicon link is missing from the page head")
+	if !strings.Contains(string(indexData), `<link rel="icon" type="image/png" href="/workspace-icons/pua.png" />`) {
+		t.Fatal("PUA favicon link is missing from the page head")
 	}
 
 	staticRoot, err := fs.Sub(staticFiles, "static")
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodGet, "/workspace-icons/pua-yellow-opaque.png", nil)
+	req := httptest.NewRequest(http.MethodGet, "/workspace-icons/pua.png", nil)
 	rec := httptest.NewRecorder()
 	serveStatic(staticRoot, rec, req)
 	if rec.Code != http.StatusOK {
@@ -42,16 +42,8 @@ func TestFaviconIsLinkedAndEmbedded(t *testing.T) {
 		t.Fatalf("favicon content type is %q, want image/png", got)
 	}
 
-	for _, name := range []string{"pua-yellow", "pua-red", "pua-green", "pua-blue", "pua-purple"} {
-		for _, variant := range []string{"", "-opaque"} {
-			data, err := staticFiles.ReadFile("static/workspace-icons/" + name + variant + ".png")
-			if err != nil {
-				t.Fatalf("workspace icon %s%s is not embedded: %v", name, variant, err)
-			}
-			if len(data) == 0 {
-				t.Fatalf("workspace icon %s%s is empty", name, variant)
-			}
-		}
+	if !bytes.HasPrefix(rec.Body.Bytes(), []byte("\x89PNG\r\n\x1a\n")) {
+		t.Fatal("favicon response is missing the PNG signature")
 	}
 }
 
@@ -119,7 +111,7 @@ func TestWorkspaceIconCanBeUpdatedAndReset(t *testing.T) {
 	}
 
 	var rec *httptest.ResponseRecorder
-	for _, icon := range []string{"pua-red", "pua-green", "pua-blue", "pua-purple", "software-engineering"} {
+	for _, icon := range []string{"home-base", "software-engineering"} {
 		rec = update(`{"icon":"` + icon + `"}`)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("workspace icon %s update returned %d: %s", icon, rec.Code, rec.Body.String())
@@ -140,9 +132,11 @@ func TestWorkspaceIconCanBeUpdatedAndReset(t *testing.T) {
 		t.Fatalf("persisted workspace icon is %q", got)
 	}
 
-	rec = update(`{"icon":"not-a-workspace-icon"}`)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("unknown workspace icon returned %d, want 400", rec.Code)
+	for _, icon := range []string{"pua-red", "pua-green", "pua-blue", "pua-purple", "not-a-workspace-icon"} {
+		rec = update(`{"icon":"` + icon + `"}`)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("unsupported icon %s returned %d, want 400", icon, rec.Code)
+		}
 	}
 	cfg, err = s.loadConfig()
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/disksing/pua/agenthub/app"
 	"github.com/disksing/pua/agenthub/internal/client"
+	"github.com/disksing/pua/agenthub/internal/preflight"
 	"github.com/disksing/pua/agenthub/internal/session"
 	"github.com/disksing/pua/internal/buildinfo"
 )
@@ -47,6 +48,17 @@ func run(args []string) error {
 		return runHelp(args[1:])
 	case "serve":
 		return runServe(args[1:])
+	case "preflight":
+		if hasHelpFlag(args[1:]) {
+			printTopic("preflight")
+			return nil
+		}
+		if len(args) != 1 {
+			return usageError("agenthub preflight", "preflight")
+		}
+		return preflight.Run()
+	case "__preflight-worker":
+		return preflight.Worker()
 	case "status":
 		return runStatus(args[1:])
 	case "agents":

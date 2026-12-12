@@ -83,6 +83,7 @@ session state and configuration.
 
 Commands:
   serve       Start the AgentHub daemon (HTTP API and Web UI)
+  preflight   Check common macOS folders through the local standalone daemon
   status      Show daemon and runtime status as JSON
   agents      List providers, agents and availability probes
   run         Create a session, send one message, print the reply
@@ -157,9 +158,10 @@ Usage:
 
 The daemon serves the embedded Web UI at /agenthub/, the HTTP JSON/SSE API at
 /agenthub/v1/, and the API reference at /agenthub/api.md. It is
-the single writer of sessions and the config file; every other agenthub
-command discovers it through server.json (or AGENTHUB_ENDPOINT) and talks to
-this API. Only one daemon may run at a time (state/server.lock).
+the single writer of sessions and the config file. API clients discover it
+through server.json or AGENTHUB_ENDPOINT. Only one daemon may run at a time
+(state/server.lock). On macOS, run "agenthub preflight" in a local terminal
+after startup to check common folder permissions. Startup never probes them.
 
 Options:
   --addr host:port   Listen address (default 127.0.0.1:4646, loopback only).
@@ -187,6 +189,21 @@ to server.json is http://host:port/agenthub, so CLI and HTTP clients use the
 same base path whether AgentHub runs standalone or inside PUA.
 
 See also: agenthub help status
+`,
+
+	"preflight": `Check common macOS folders once after startup.
+
+Usage:
+  agenthub preflight
+
+Confirm in a local terminal to have the running standalone daemon check
+Downloads, Desktop and Documents in its home directory. No paths or remote
+endpoints are accepted. Missing folders are skipped. The check reads at most
+one entry per folder without opening files. Press Ctrl-C to cancel. The
+whole check times out after 60 seconds and never blocks service startup.
+Only this read is tested. A provider may still prompt separately.
+
+See also: agenthub help serve
 `,
 
 	"status": `Show daemon and runtime status as JSON.

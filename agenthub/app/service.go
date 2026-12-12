@@ -19,6 +19,7 @@ import (
 	"github.com/disksing/pua/agenthub/internal/config"
 	"github.com/disksing/pua/agenthub/internal/daemon"
 	"github.com/disksing/pua/agenthub/internal/paths"
+	"github.com/disksing/pua/agenthub/internal/preflight"
 	"github.com/disksing/pua/agenthub/internal/provider"
 	"github.com/disksing/pua/agenthub/internal/runtime"
 	"github.com/disksing/pua/agenthub/internal/session"
@@ -146,13 +147,17 @@ func (s *Service) Exposed() bool { return s.listenAddress.Exposed() }
 
 // Activate publishes endpoint discovery after the owning listener has bound.
 func (s *Service) Activate() error {
+	return s.activate("")
+}
+
+func (s *Service) activate(preflightSocket string) error {
 	s.activeMu.Lock()
 	defer s.activeMu.Unlock()
 	if s.active {
 		return nil
 	}
 	if err := daemon.WriteState(s.paths.ServerFile, daemon.State{
-		PID: os.Getpid(), Endpoint: s.Endpoint(), StartedAt: s.startedAt,
+		PID: os.Getpid(), Endpoint: s.Endpoint(), StartedAt: s.startedAt, PreflightSocket: preflightSocket,
 	}); err != nil {
 		return err
 	}
@@ -192,7 +197,14 @@ func Serve(ctx context.Context, options Options) error {
 		return fmt.Errorf("cannot listen on %s: %w", service.BindAddress(), err)
 	}
 	defer listener.Close()
-	if err := service.Activate(); err != nil {
+	checks, err := preflight.Listen(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Local folder preflight unavailable")
+	}
+	if checks != nil {
+		defer checks.Close()
+	}
+	if err := service.activate(checks.Path()); err != nil {
 		return err
 	}
 	fmt.Printf("AgentHub %s listening on %s\n", service.version, service.BindAddress())
@@ -216,6 +228,9 @@ func Serve(ctx context.Context, options Options) error {
 		}
 		serverErrors <- err
 	}()
+	if checks != nil {
+		go checks.Serve()
+	}
 	select {
 	case err := <-serverErrors:
 		return err

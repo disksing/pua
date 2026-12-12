@@ -30,6 +30,18 @@ func TestBareInvocationPrintsRootHelp(t *testing.T) {
 	}
 }
 
+func TestPreflightDoesNotAcceptPathsOrEndpoints(t *testing.T) {
+	for _, arg := range []string{"/example", "--dir=example", "--yes"} {
+		if err := run([]string{"preflight", arg}); err == nil {
+			t.Fatalf("preflight accepted %q", arg)
+		}
+	}
+	t.Setenv("AGENTHUB_ENDPOINT", "http://example.invalid")
+	if err := run([]string{"preflight"}); err == nil {
+		t.Fatal("preflight accepted a configured remote endpoint")
+	}
+}
+
 func TestRootHelpCoversCommandsAndConcepts(t *testing.T) {
 	for _, command := range []string{"serve", "status", "agents", "run", "chat", "session", "version", "help"} {
 		if !strings.Contains(rootHelp, command) {
@@ -102,6 +114,7 @@ func TestSubcommandHelpFlag(t *testing.T) {
 		want string
 	}{
 		{[]string{"serve", "--help"}, "agenthub serve [--addr host:port]"},
+		{[]string{"preflight", "--help"}, "agenthub preflight"},
 		{[]string{"status", "--help"}, "agenthub status"},
 		{[]string{"agents", "-h"}, "agenthub agents"},
 		{[]string{"run", "--help"}, "agenthub run [--cwd dir]"},

@@ -41,6 +41,14 @@ must operate without PUA or when PUA is explicitly started with
 `--agenthub-mode=external`. Both forms keep `~/.agenthub` as the data root and
 must not hold its daemon lock at the same time.
 
+### macOS 启动目录预检
+
+独立运行的 `agenthub serve` 就绪后，在同一台 Mac 的本地终端运行 `agenthub preflight`，按 `y` 确认一次。无需提供路径。服务会启动同一可执行文件的子进程，依次尝试读取服务用户的 `~/Downloads`、`~/Desktop`、`~/Documents`。macOS 可能弹窗，请在系统窗口中决定是否允许。直接回车、非交互输入、SSH 环境和无人值守启动都会跳过。
+
+每个目录只取至多一个目录项并丢弃名称，不递归、不打开文件、不跟随符号链接。缺失目录会跳过，拒绝访问或不可用会逐项提示。一次只能运行一轮，整轮最多 60 秒。按 `Ctrl-C` 可取消，服务继续处理请求。超时或取消后，剩余目录的访问情况未知，系统窗口可能仍需处理。
+
+命令通过 `server.json` 发现本机专用 Unix 套接字。使用自定义 `AGENTHUB_HOME` 时，请与服务保持一致并取消设置 `AGENTHUB_ENDPOINT`。PUA 内嵌模式和 HTTP API 均不提供此功能。`readable` 只代表服务子进程当次可读。尚未验证各 Provider 是否共用这份授权，后续仍可能弹窗。预检不检查写权限或完全磁盘访问权限，也不改变工具审批策略。
+
 ### Listen Address
 
 By default the daemon listens on loopback only; `agenthub serve` is equivalent to `agenthub serve --addr 127.0.0.1:4646`. To make the daemon reachable from other devices on the LAN, explicitly choose a local address with `--addr host:port`:

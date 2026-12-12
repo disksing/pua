@@ -13,9 +13,10 @@ import (
 )
 
 type State struct {
-	PID       int       `json:"pid"`
-	Endpoint  string    `json:"endpoint"`
-	StartedAt time.Time `json:"startedAt"`
+	PID             int       `json:"pid"`
+	Endpoint        string    `json:"endpoint"`
+	StartedAt       time.Time `json:"startedAt"`
+	PreflightSocket string    `json:"preflightSocket,omitempty"`
 }
 
 type Lock struct {

@@ -2,6 +2,7 @@ package session
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,7 +35,7 @@ func (s *Store) TurnsPage(id string, after, before int64, latest bool, limit int
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	defer s.trimEventsLocked(state)
-	turns, err := s.turnRecordsLocked(state, id)
+	turns, err := s.turnRecordsLocked(state, id, "")
 	if err != nil {
 		return TurnPage{}, err
 	}
@@ -113,7 +114,7 @@ func (s *Store) Turn(id, turnID string) (TurnSummary, error) {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	defer s.trimEventsLocked(state)
-	turns, err := s.turnRecordsLocked(state, id)
+	turns, err := s.turnRecordsLocked(state, id, turnID)
 	if err != nil {
 		return TurnSummary{}, err
 	}
@@ -131,110 +132,156 @@ func (s *Store) projectTurnEventLocked(state *sessionState, id string, event Eve
 	}
 	terminal := event.Type == EventTurnCompleted || event.Type == EventTurnFailed || event.Type == EventTurnCancelled
 	if state.turnOffsets != nil {
-		if event.Type == "turn.started" || state.turnOffsets.locations[event.TurnID].closed {
-			if _, err := s.persistDirtyTurnsLocked(state, id); err != nil {
+		index := state.turnOffsets
+		if event.Type == "turn.started" || index.locations[event.TurnID].closed || index.size-index.checkpointSize >= turnCheckpointInterval {
+			if err := s.persistDirtyTurnsLocked(state, id, nil); err != nil {
 				state.turnOffsets, state.turnOffsetsInvalid = nil, true
 				return err
 			}
 		}
 		return nil
 	}
-	if event.Type != "turn.started" && !terminal {
+	if event.Type != "turn.started" && !terminal && event.Type != EventMessageDelivery {
 		return nil
 	}
-	if state.turnOffsetsInvalid {
-		_, err := s.rebuildTurnOffsetsLocked(state, id)
-		return err
-	}
-	turns, err := s.buildStoredTurnsLocked(state, id, event.TurnID)
-	if err != nil {
-		return err
-	}
-	for i := len(turns) - 1; i >= 0; i-- {
-		if turns[i].ID != event.TurnID {
-			continue
-		}
-		encoded, err := json.Marshal(turns[i])
-		if err != nil {
-			return err
-		}
-		if err := appendDurable(s.turnsPath(id), append(encoded, '\n')); err != nil {
-			return err
-		}
-		s.metrics.turnProjectionWrites.Add(1)
-		return nil
-	}
-	return nil
+	_, err := s.rebuildTurnOffsetsLocked(state, id)
+	return err
 }
 
-func (s *Store) turnRecordsLocked(state *sessionState, id string) ([]TurnSummary, error) {
-	path := s.turnsPathFor(state, id)
-	info, statErr := os.Stat(path)
-	s.prepareTurnOffsetsLocked(state, id, false)
-	if turns, ok := s.turnCache.get(id, state.revision, info); ok && !state.turnOffsetsInvalid {
+func cleanTurnSummaries(records []turnDiskRecord, index *turnOffsetIndex) []TurnSummary {
+	clean := make([]TurnSummary, 0, len(records))
+	for _, record := range records {
+		if _, dirty := index.dirty[record.ID]; !dirty {
+			clean = append(clean, record.TurnSummary)
+		}
+	}
+	return clean
+}
+
+func (s *Store) indexedTurnsLocked(state *sessionState, id, target string, cached []TurnSummary) ([]TurnSummary, bool) {
+	index := state.turnOffsets
+	if target != "" {
+		location, exists := index.locations[target]
+		if !exists {
+			return nil, false
+		}
+		position := turnPosition(cached, location.first)
+		if position < len(cached) && cached[position].ID == target {
+			s.metrics.turnCacheHits.Add(1)
+			return cached[position : position+1], true
+		}
+	} else if len(cached) == len(index.locations) {
 		s.metrics.turnCacheHits.Add(1)
-		return turns, nil
+		return cached, true
 	}
-	s.metrics.turnProjectionReads.Add(1)
-	records, stamp, err := readTurnDiskRecords(path)
-	if state.turnOffsets != nil && !(state.turnOffsetFile == nil && errors.Is(statErr, os.ErrNotExist) && len(state.turnOffsets.locations) == len(state.turnOffsets.dirty)) &&
-		!sameProjectionFile(state.turnOffsetFile, info) {
-		state.turnOffsets, state.turnOffsetsInvalid = nil, true
+	missing := make(map[string]struct{})
+	if target != "" {
+		missing[target] = struct{}{}
+	} else {
+		for turnID := range index.dirty {
+			missing[turnID] = struct{}{}
+		}
+		for _, turn := range cached {
+			delete(missing, turn.ID)
+		}
+		if len(cached)+len(missing) != len(index.locations) {
+			return nil, false
+		}
 	}
-	if err == nil && state.turnOffsets == nil && stamp != nil && !state.turnOffsetsInvalid {
-		state.turnOffsets, err = restoreTurnOffsets(s.eventsPathFor(state, id), id, state.session.LastEventID, records, stamp)
-		state.turnOffsetsChecked = true
-		state.turnOffsetFile, _ = os.Stat(path)
+	turns := make([]TurnSummary, len(cached), len(cached)+len(missing))
+	copy(turns, cached)
+	for turnID := range missing {
+		built, err := s.buildStoredTurnsLocked(state, id, turnID)
+		if err != nil || len(built) != 1 || built[0].ID != turnID {
+			state.turnOffsets, state.turnOffsetsInvalid = nil, true
+			return nil, false
+		}
+		turns = append(turns, built[0])
 	}
-	if err == nil && !state.turnOffsetsInvalid && state.turnOffsets != nil {
-		changed, writeErr := s.persistDirtyTurnsLocked(state, id)
-		if writeErr == nil {
-			if len(changed) > 0 {
-				s.metrics.turnRebuilds.Add(1)
-			}
-			turns := turnSummaries(mergeTurnDiskRecords(records, changed))
-			s.turnCache.put(id, state.revision, state.turnOffsetFile, turns)
+	sort.Slice(turns, func(left, right int) bool {
+		return turns[left].FirstEventID < turns[right].FirstEventID
+	})
+	if !s.turnCache.put(id, state.revision, state.turnOffsetFile, turns) && len(turns) == len(index.locations) {
+		if err := s.persistDirtyTurnsLocked(state, id, turns); err != nil {
+			state.turnOffsets, state.turnOffsetsInvalid = nil, true
+			return nil, false
+		}
+		state.turnProjectionRevision, state.turnProjectionFile = state.revision, state.turnOffsetFile
+		s.metrics.turnRebuilds.Add(1)
+	}
+	return turns, true
+}
+
+func (s *Store) turnRecordsLocked(state *sessionState, id, target string) ([]TurnSummary, error) {
+	path := s.turnsPathFor(state, id)
+	info, _ := os.Stat(path)
+	s.prepareTurnOffsetsLocked(state, id, false)
+	if state.turnOffsetsInvalid || (state.turnOffsets != nil && !sameProjectionFile(state.turnOffsetFile, info)) {
+		return s.repairTurnsLocked(state, id)
+	}
+	cached, hit := s.turnCache.get(id, state.revision, info)
+	if hit && state.turnOffsets == nil {
+		s.metrics.turnCacheHits.Add(1)
+		return cached, nil
+	}
+	persisted := state.turnProjectionRevision == state.revision && sameProjectionFile(state.turnProjectionFile, info)
+	if state.turnOffsets != nil && (hit || !persisted) {
+		if turns, ok := s.indexedTurnsLocked(state, id, target, cached); ok {
 			return turns, nil
 		}
-		err = writeErr
+		if state.turnOffsetsInvalid {
+			return s.repairTurnsLocked(state, id)
+		}
+	}
+	s.metrics.turnProjectionReads.Add(1)
+	records, stamp, source, err := readTurnSnapshot(path)
+	if err != nil || source == nil || (state.turnOffsets != nil && !sameProjectionFile(state.turnOffsetFile, source)) {
+		return s.repairTurnsLocked(state, id)
+	}
+	if state.turnOffsets == nil && stamp != nil {
+		if err := s.loadTurnOffsetsLocked(state, id, records, stamp, source); err != nil {
+			return s.repairTurnsLocked(state, id)
+		}
+	}
+	if index := state.turnOffsets; index != nil {
+		clean := cleanTurnSummaries(records, index)
+		if hit {
+			clean = mergeTurnSummaries(clean, cached)
+		}
+		s.turnCache.put(id, state.revision, state.turnOffsetFile, clean)
+		if len(index.dirty) == 0 {
+			return clean, nil
+		}
+		if _, exists := index.locations[target]; target != "" && !exists {
+			return nil, nil
+		}
+		if turns, ok := s.indexedTurnsLocked(state, id, target, clean); ok {
+			return turns, nil
+		}
+		return s.repairTurnsLocked(state, id)
+	}
+	if state.session.CurrentTurnID != "" {
+		return s.repairTurnsLocked(state, id)
+	}
+	for _, record := range records {
+		if record.Range != nil || !record.Closed {
+			return s.repairTurnsLocked(state, id)
+		}
 	}
 	turns := turnSummaries(records)
-	needsRebuild := err != nil || errors.Is(statErr, os.ErrNotExist) || (len(turns) == 0 && state.session.CurrentTurnID != "")
-	needsRebuild = needsRebuild || state.turnOffsetsInvalid
-	if !needsRebuild {
-		for _, record := range records {
-			if record.Range != nil {
-				needsRebuild = true
-				break
-			}
-		}
-		for _, turn := range turns {
-			if !turn.Closed && state.session.CurrentTurnID == "" {
-				needsRebuild = true
-				break
-			}
-		}
-	}
-	if state.session.CurrentTurnID != "" &&
-		(state.turnProjectionRevision != state.revision || !sameProjectionFile(state.turnProjectionFile, info)) {
-		// A durable content revision includes same-ID delta merges. A matching
-		// persisted stamp also avoids rebuilds when a large result is not cached.
-		needsRebuild = true
-	}
-	if !needsRebuild {
-		// Tail repair may have changed the file; stamp the repaired version.
-		info, _ = os.Stat(path)
-		s.turnCache.put(id, state.revision, info, turns)
-		return turns, nil
-	}
-	records, err = s.rebuildTurnOffsetsLocked(state, id)
+	s.turnCache.put(id, state.revision, source, turns)
+	return turns, nil
+}
+
+func (s *Store) repairTurnsLocked(state *sessionState, id string) ([]TurnSummary, error) {
+	records, err := s.rebuildTurnOffsetsLocked(state, id)
 	if err != nil {
 		return nil, err
 	}
-	turns = turnSummaries(records)
-	state.turnProjectionRevision = state.revision
-	state.turnProjectionFile, _ = os.Stat(path)
-	s.turnCache.put(id, state.revision, state.turnProjectionFile, turns)
+	turns := turnSummaries(records)
+	if !s.turnCache.put(id, state.revision, state.turnOffsetFile, turns) {
+		state.turnProjectionRevision, state.turnProjectionFile = state.revision, state.turnOffsetFile
+	}
 	return turns, nil
 }
 
@@ -251,17 +298,25 @@ func turnSummaries(records []turnDiskRecord) []TurnSummary {
 	return turns
 }
 
-func mergeTurnDiskRecords(previous, updates []turnDiskRecord) []turnDiskRecord {
+func mergeTurnSummaries(previous, updates []TurnSummary) []TurnSummary {
 	if len(updates) == 0 {
 		return previous
 	}
-	latest := make(map[string]turnDiskRecord, len(previous)+len(updates))
-	for _, group := range [][]turnDiskRecord{previous, updates} {
-		for _, record := range group {
-			latest[record.ID] = record
+	latest := make(map[string]struct{}, len(updates))
+	turns := make([]TurnSummary, 0, len(previous)+len(updates))
+	for _, update := range updates {
+		latest[update.ID] = struct{}{}
+		turns = append(turns, update)
+	}
+	for _, turn := range previous {
+		if _, replaced := latest[turn.ID]; !replaced {
+			turns = append(turns, turn)
 		}
 	}
-	return sortTurnDiskRecords(latest)
+	sort.Slice(turns, func(left, right int) bool {
+		return turns[left].FirstEventID < turns[right].FirstEventID
+	})
+	return turns
 }
 
 func sortTurnDiskRecords(latest map[string]turnDiskRecord) []turnDiskRecord {
@@ -276,26 +331,34 @@ func sortTurnDiskRecords(latest map[string]turnDiskRecord) []turnDiskRecord {
 }
 
 func readTurnDiskRecords(path string) ([]turnDiskRecord, *turnCheckpoint, error) {
+	records, stamp, _, err := readTurnSnapshot(path)
+	return records, stamp, err
+}
+
+func readTurnSnapshot(path string) ([]turnDiskRecord, *turnCheckpoint, os.FileInfo, error) {
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer file.Close()
 	if err := repairEventTail(file); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	latest := make(map[string]turnDiskRecord)
 	var checkpoint *turnCheckpoint
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	for scanner.Scan() {
+	err = scanTurnRecords(file, info.Size(), func(line []byte, last bool) error {
 		var record turnDiskRecord
-		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
-			return nil, nil, err
+		if err := json.Unmarshal(line, &record); err != nil {
+			return err
 		}
+		record.bytes = int64(len(line))
 		turn := &record.TurnSummary
 		if turn.ID == "" {
 			turn.ID = turn.TurnID
@@ -304,23 +367,94 @@ func readTurnDiskRecords(path string) ([]turnDiskRecord, *turnCheckpoint, error)
 			turn.TurnID = turn.ID
 		}
 		if turn.ID == "" || turn.StartEventID <= 0 {
-			return nil, nil, errors.New("invalid turn projection record")
+			return errors.New("invalid turn projection record")
 		}
 		hasMaterializedItems := turn.Items != nil
 		turn.Items = normalizeTurnItems(turn.Items)
 		if hasMaterializedItems {
 			deriveFinalReply(turn)
 		}
-		checkpoint = record.Checkpoint
+		if last {
+			checkpoint = record.Checkpoint
+		}
 		latest[turn.ID] = record
+		return nil
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	current, err := os.Stat(path)
+	if err != nil || !sameProjectionFile(info, current) {
+		return nil, nil, nil, errors.New("Turn projection changed while reading")
+	}
+	return sortTurnDiskRecords(latest), checkpoint, info, nil
+}
+
+func scanTurnRecords(file *os.File, size int64, visit func([]byte, bool) error) error {
+	type span struct{ start, length int64 }
+	latest := make(map[string]span)
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64<<10), 16<<20)
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		if end := bytes.IndexByte(data, '\n'); end >= 0 {
+			return end + 1, data[:end+1], nil
+		}
+		return 0, nil, nil
+	})
+	var offset int64
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		length := int64(len(line))
+		if size >= turnCompactionMinBytes {
+			decoder := json.NewDecoder(bytes.NewReader(line))
+			open, _ := decoder.Token()
+			key, _ := decoder.Token()
+			var id string
+			if open == json.Delim('{') && key == "id" && decoder.Decode(&id) == nil && id != "" {
+				latest[id] = span{offset, length}
+				offset += length
+				continue
+			}
+			var legacy TurnSummary
+			if err := json.Unmarshal(line, &legacy); err != nil {
+				return err
+			}
+			if legacy.ID == "" {
+				legacy.ID = legacy.TurnID
+			}
+			latest[legacy.ID] = span{offset, length}
+		} else if err := visit(line, offset+length == size); err != nil {
+			return err
+		}
+		offset += length
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, nil, err
+		return err
 	}
-	return sortTurnDiskRecords(latest), checkpoint, nil
+	if offset != size {
+		return errors.New("incomplete Turn projection")
+	}
+	var buffer []byte
+	for _, location := range latest {
+		if int64(cap(buffer)) < location.length {
+			buffer = make([]byte, location.length)
+		}
+		line := buffer[:location.length]
+		if _, err := file.ReadAt(line, location.start); err != nil {
+			return err
+		}
+		if err := visit(line, location.start+location.length == size); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func writeTurnRecordsAtomic[Record TurnSummary | turnDiskRecord](path string, turns []Record) error {
+	return replaceTurnRecords(path, turns, nil)
+}
+
+func replaceTurnRecords[Record TurnSummary | turnDiskRecord](path string, turns []Record, validate func() error) error {
 	file, err := os.CreateTemp(filepath.Dir(path), ".turns-*")
 	if err != nil {
 		return err
@@ -339,6 +473,11 @@ func writeTurnRecordsAtomic[Record TurnSummary | turnDiskRecord](path string, tu
 	}
 	if err := file.Close(); err != nil {
 		return err
+	}
+	if validate != nil {
+		if err := validate(); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(temp, path); err != nil {
 		return err

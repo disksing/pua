@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -13,11 +14,14 @@ import (
 )
 
 const turnOffsetVersion = 1
+const turnCompactionMinBytes = 1 << 20
+const turnCheckpointInterval = 4 << 20
 
 type turnDiskRecord struct {
 	TurnSummary
 	Range      *turnDiskRange  `json:"rawRange,omitempty"`
 	Checkpoint *turnCheckpoint `json:"rawCheckpoint,omitempty"`
+	bytes      int64
 }
 
 type turnDiskRange struct {
@@ -44,18 +48,20 @@ type turnLocation struct {
 }
 
 type turnOffsetIndex struct {
-	locations map[string]turnLocation
-	dirty     map[string]struct{}
-	source    os.FileInfo
-	size      int64
-	lastID    int64
-	tail      int64
-	pageID    int64
-	pageStart int64
+	locations      map[string]turnLocation
+	dirty          map[string]struct{}
+	source         os.FileInfo
+	size           int64
+	lastID         int64
+	tail           int64
+	pageID         int64
+	pageStart      int64
+	compactAt      int64
+	checkpointSize int64
 }
 
 func newTurnOffsetIndex() *turnOffsetIndex {
-	return &turnOffsetIndex{locations: make(map[string]turnLocation), dirty: make(map[string]struct{})}
+	return &turnOffsetIndex{locations: make(map[string]turnLocation), dirty: make(map[string]struct{}), compactAt: turnCompactionMinBytes}
 }
 
 func (index *turnOffsetIndex) record(event Event, start, end int64) {
@@ -207,9 +213,11 @@ func restoreTurnOffsets(path, id string, lastID int64, records []turnDiskRecord,
 	}
 	index := newTurnOffsetIndex()
 	index.source, index.size, index.tail, index.lastID = info, stamp.Size, stamp.TailOffset, stamp.LastID
+	index.checkpointSize = stamp.Size
 	var previousTailTurn string
 	for _, record := range records {
-		if record.Range == nil || record.FirstEventID < 1 || record.FirstEventID > record.LastEventID ||
+		if record.Range == nil || record.ID != record.TurnID || record.FirstEventID != record.StartEventID ||
+			record.FirstEventID < 1 || record.FirstEventID > record.LastEventID ||
 			record.LastEventID > stamp.LastID || record.Range.Start < 0 || record.Range.Start >= stamp.Size ||
 			record.Closed != (record.Range.End != nil) {
 			return nil, errors.New("invalid Turn range")
@@ -251,18 +259,72 @@ func restoreTurnOffsets(path, id string, lastID int64, records []turnDiskRecord,
 	return index, nil
 }
 
+func (s *Store) loadTurnOffsetsLocked(state *sessionState, id string, records []turnDiskRecord, stamp *turnCheckpoint, source os.FileInfo) error {
+	state.turnOffsetsChecked = true
+	state.turnOffsetFile = source
+	index, err := restoreTurnOffsets(s.eventsPathFor(state, id), id, state.session.LastEventID, records, stamp)
+	if err != nil {
+		state.turnOffsetsInvalid = true
+		return err
+	}
+	state.turnOffsets = index
+	s.compactTurnsLocked(state, id, records, stamp)
+	return nil
+}
+
+func (s *Store) compactTurnsLocked(state *sessionState, id string, records []turnDiskRecord, stamp *turnCheckpoint) {
+	index, projection := state.turnOffsets, state.turnOffsetFile
+	if projection == nil || projection.Size() < index.compactAt || stamp == nil || len(records) == 0 {
+		return
+	}
+	var live int64
+	for _, record := range records {
+		live += record.bytes
+	}
+	index.compactAt = live + max(turnCompactionMinBytes, live)
+	if projection.Size() < index.compactAt {
+		return
+	}
+	index.compactAt = projection.Size() + turnCompactionMinBytes
+	eventPath, path := s.eventsPathFor(state, id), s.turnsPathFor(state, id)
+	version, err := index.checkpoint(eventPath)
+	if err != nil {
+		return
+	}
+	revision := state.revision
+	for position := range records {
+		records[position].Checkpoint = nil
+	}
+	records[len(records)-1].Checkpoint = stamp
+	err = replaceTurnRecords(path, records, func() error {
+		current, err := index.checkpoint(eventPath)
+		info, statErr := os.Stat(path)
+		if state.revision != revision || state.turnOffsets != index || path != s.turnsPathFor(state, id) ||
+			err != nil || *version != *current || statErr != nil || !sameProjectionFile(projection, info) {
+			return errors.New("session files changed during Turn compaction")
+		}
+		return nil
+	})
+	if err == nil {
+		state.turnOffsetFile, _ = os.Stat(path)
+		index.compactAt = live + max(turnCompactionMinBytes, live)
+		s.metrics.turnProjectionWrites.Add(1)
+	}
+}
+
 func (s *Store) prepareTurnOffsetsLocked(state *sessionState, id string, load bool) {
 	if state.turnOffsets == nil && !state.turnOffsetsChecked && load {
 		path := s.turnsPathFor(state, id)
-		records, stamp, err := readTurnDiskRecords(path)
+		s.metrics.turnProjectionReads.Add(1)
+		records, stamp, source, err := readTurnSnapshot(path)
 		if err == nil && stamp != nil {
-			state.turnOffsets, _ = restoreTurnOffsets(s.eventsPathFor(state, id), id, state.session.LastEventID, records, stamp)
-			state.turnOffsetsInvalid = state.turnOffsets == nil
-		} else if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
+			if s.loadTurnOffsetsLocked(state, id, records, stamp, source) == nil {
+				s.turnCache.put(id, state.revision, state.turnOffsetFile, cleanTurnSummaries(records, state.turnOffsets))
+			}
+		} else if err != nil || source == nil {
 			state.turnOffsetsInvalid = true
 		}
 		state.turnOffsetsChecked = true
-		state.turnOffsetFile, _ = os.Stat(path)
 	}
 	if index := state.turnOffsets; index != nil && index.source != nil {
 		info, _ := os.Stat(s.eventsPathFor(state, id))
@@ -276,6 +338,9 @@ func (s *Store) prepareTurnOffsetsLocked(state *sessionState, id string, load bo
 func (s *Store) recordTurnOffsetLocked(state *sessionState, id string, event Event, length int64, merged bool) {
 	index := state.turnOffsets
 	if index == nil {
+		if event.TurnID != "" {
+			state.turnOffsetsInvalid = true
+		}
 		return
 	}
 	start := index.size
@@ -383,15 +448,19 @@ func (s *Store) indexedTurnEventPageLocked(state *sessionState, id string, after
 
 var errEventPageComplete = errors.New("event page complete")
 
-func (s *Store) persistDirtyTurnsLocked(state *sessionState, id string) ([]turnDiskRecord, error) {
+func (s *Store) persistDirtyTurnsLocked(state *sessionState, id string, built []TurnSummary) error {
 	index := state.turnOffsets
 	if len(index.dirty) == 0 {
-		return nil, nil
+		return nil
 	}
 	path := s.turnsPathFor(state, id)
 	info, statErr := os.Stat(path)
 	if !(state.turnOffsetFile == nil && errors.Is(statErr, os.ErrNotExist)) && !sameProjectionFile(state.turnOffsetFile, info) {
-		return nil, errors.New("Turn projection changed before appending")
+		return errors.New("Turn projection changed before appending")
+	}
+	cached, hit := s.turnCache.get(id, state.revision, state.turnOffsetFile)
+	if built == nil {
+		built = cached
 	}
 	dirty := make([]string, 0, len(index.dirty))
 	for turnID := range index.dirty {
@@ -402,36 +471,63 @@ func (s *Store) persistDirtyTurnsLocked(state *sessionState, id string) ([]turnD
 	})
 	records := make([]turnDiskRecord, 0, len(dirty))
 	for _, turnID := range dirty {
+		if built != nil {
+			position := turnPosition(built, index.locations[turnID].first)
+			if position < len(built) && built[position].ID == turnID {
+				records = append(records, index.diskRecord(built[position]))
+				continue
+			}
+		}
 		summaries, err := s.buildStoredTurnsLocked(state, id, turnID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if len(summaries) != 1 {
-			return nil, errors.New("indexed Turn is missing from event log")
+			return errors.New("indexed Turn is missing from event log")
 		}
 		records = append(records, index.diskRecord(summaries[0]))
 	}
 	checkpoint, err := index.checkpoint(s.eventsPathFor(state, id))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	records[len(records)-1].Checkpoint = checkpoint
 	var data []byte
-	for _, record := range records {
+	for position, record := range records {
 		encoded, err := json.Marshal(record)
 		if err != nil {
-			return nil, err
+			return err
 		}
+		records[position].bytes = int64(len(encoded) + 1)
 		data = append(data, encoded...)
 		data = append(data, '\n')
 	}
 	if err := appendDurable(path, data); err != nil {
-		return nil, err
+		return err
 	}
 	clear(index.dirty)
+	index.checkpointSize = checkpoint.Size
 	state.turnOffsetFile, _ = os.Stat(path)
 	s.metrics.turnProjectionWrites.Add(1)
-	return records, nil
+	if state.turnOffsetFile != nil && state.turnOffsetFile.Size() >= index.compactAt {
+		latest, stamp := records, checkpoint
+		if len(records) != len(index.locations) {
+			s.metrics.turnProjectionReads.Add(1)
+			latest, stamp, err = readTurnDiskRecords(path)
+		}
+		if errors.Is(err, bufio.ErrTooLong) {
+			_, err = s.rebuildTurnOffsetsLocked(state, id)
+			return err
+		} else if err == nil && stamp != nil && *stamp == *checkpoint && len(latest) == len(index.locations) {
+			s.compactTurnsLocked(state, id, latest, stamp)
+		} else {
+			index.compactAt = state.turnOffsetFile.Size() + turnCompactionMinBytes
+		}
+	}
+	if hit || len(records) == len(index.locations) {
+		s.turnCache.put(id, state.revision, state.turnOffsetFile, mergeTurnSummaries(cached, turnSummaries(records)))
+	}
+	return nil
 }
 
 func (s *Store) rebuildTurnOffsetsLocked(state *sessionState, id string) ([]turnDiskRecord, error) {
@@ -486,18 +582,26 @@ func (s *Store) rebuildTurnOffsets(ctx context.Context, state *sessionState, id 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	currentEvents, _ := os.Stat(eventPath)
-	currentProjection, statErr := os.Stat(path)
-	if !sameProjectionFile(info, currentEvents) ||
-		!(projection == nil && errors.Is(statErr, os.ErrNotExist)) && !sameProjectionFile(projection, currentProjection) {
-		return nil, errors.New("session files changed during Turn rebuild")
-	}
-	if err := writeTurnRecordsAtomic(path, records); err != nil {
+	err = replaceTurnRecords(path, records, func() error {
+		currentEvents, _ := os.Stat(eventPath)
+		currentProjection, statErr := os.Stat(path)
+		if !sameProjectionFile(info, currentEvents) ||
+			!(projection == nil && errors.Is(statErr, os.ErrNotExist)) && !sameProjectionFile(projection, currentProjection) {
+			return errors.New("session files changed during Turn rebuild")
+		}
+		return ctx.Err()
+	})
+	if err != nil {
 		return nil, fmt.Errorf("rebuild turn projection: %w", err)
 	}
 	clear(index.dirty)
+	index.checkpointSize = index.size
 	state.turnOffsets, state.turnOffsetsChecked, state.turnOffsetsInvalid = index, true, false
 	state.turnOffsetFile, _ = os.Stat(path)
+	if state.turnOffsetFile != nil {
+		size := state.turnOffsetFile.Size()
+		index.compactAt = size + max(turnCompactionMinBytes, size)
+	}
 	s.metrics.turnBuilds.Add(1)
 	s.metrics.turnRebuilds.Add(1)
 	s.metrics.turnProjectionWrites.Add(1)

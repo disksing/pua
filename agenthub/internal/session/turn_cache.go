@@ -3,6 +3,8 @@ package session
 import (
 	"container/list"
 	"os"
+	"slices"
+	"sort"
 	"sync"
 )
 
@@ -50,7 +52,36 @@ func (cache *turnCache) get(id string, revision uint64, file os.FileInfo) ([]Tur
 	return value.turns, true
 }
 
-func (cache *turnCache) put(id string, revision uint64, file os.FileInfo, turns []TurnSummary) {
+func turnPosition(turns []TurnSummary, first int64) int {
+	return sort.Search(len(turns), func(position int) bool {
+		return turns[position].FirstEventID >= first
+	})
+}
+
+func (cache *turnCache) advance(state *sessionState, event Event) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	entry := cache.entries[event.SessionID]
+	if entry == nil {
+		return
+	}
+	value := entry.Value.(*turnCacheEntry)
+	if state.turnOffsets == nil || value.revision+1 != state.revision || !sameProjectionFile(value.file, state.turnOffsetFile) {
+		cache.removeLocked(entry)
+		return
+	}
+	value.revision = state.revision
+	if event.TurnID == "" {
+		return
+	}
+	first := state.turnOffsets.locations[event.TurnID].first
+	position := turnPosition(value.turns, first)
+	if position < len(value.turns) && value.turns[position].ID == event.TurnID {
+		value.turns = slices.Delete(value.turns, position, position+1)
+	}
+}
+
+func (cache *turnCache) put(id string, revision uint64, file os.FileInfo, turns []TurnSummary) bool {
 	bytes := estimateTurnCacheBytes(turns)
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
@@ -58,7 +89,7 @@ func (cache *turnCache) put(id string, revision uint64, file os.FileInfo, turns 
 		cache.removeLocked(entry)
 	}
 	if file == nil || bytes > turnCacheBudget {
-		return
+		return false
 	}
 	if cache.entries == nil {
 		cache.entries = make(map[string]*list.Element)
@@ -69,6 +100,7 @@ func (cache *turnCache) put(id string, revision uint64, file os.FileInfo, turns 
 	value := &turnCacheEntry{id: id, revision: revision, file: file, turns: turns, bytes: bytes}
 	cache.entries[id] = cache.order.PushFront(value)
 	cache.bytes += bytes
+	return true
 }
 
 func (cache *turnCache) remove(id string) {

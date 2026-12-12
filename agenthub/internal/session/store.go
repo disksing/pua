@@ -446,7 +446,7 @@ func (s *Store) appendLocked(state *sessionState, id, eventType, turnID string, 
 		state.eventIndex.file, _ = os.Stat(s.eventsPath(id))
 	}
 	state.revision++
-	s.turnCache.remove(id)
+	s.turnCache.advance(state, event)
 	s.metrics.cachedEventPayloadBytes.Add(int64(len(event.Data)))
 	state.publishMetadata()
 	if err := writeJSONAtomic(s.snapshotPath(id), state.session); err != nil {
@@ -580,7 +580,7 @@ func (s *Store) mergeDeltaLocked(state *sessionState, last Event, mergedData, pa
 		state.eventIndex.file, _ = os.Stat(s.eventsPath(last.SessionID))
 	}
 	state.revision++
-	s.turnCache.remove(last.SessionID)
+	s.turnCache.advance(state, merged)
 	s.metrics.cachedEventPayloadBytes.Add(int64(len(merged.Data) - len(last.Data)))
 	state.publishMetadata()
 	if err := writeJSONAtomic(s.snapshotPath(last.SessionID), state.session); err != nil {

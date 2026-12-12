@@ -207,12 +207,15 @@ func (manager *agentManager) reserveAdvisory(ctx context.Context, workspace serv
 		return err
 	}
 	manager.requestTurnOutput(workspace, resource)
-	return manager.advanceAdvisory(ctx, workspace, resource, file, &file.Advisories[len(file.Advisories)-1], client, true)
+	return manager.advanceAdvisory(ctx, workspace, resource, file, &file.Advisories[len(file.Advisories)-1], client, true, nil)
 }
 
 func canonicalAdvisory(ctx context.Context, client *agentHubClient, advisory *turnAdvisory) (string, bool, error) {
 	cursor := int64(0)
 	for {
+		if err := ctx.Err(); err != nil {
+			return "", false, err
+		}
 		frames, latest, err := client.SessionFrames(ctx, advisory.SessionID, cursor, agentHubEventMaxCount)
 		if err != nil {
 			return "", false, err
@@ -272,7 +275,7 @@ func canonicalAdvisory(ctx context.Context, client *agentHubClient, advisory *tu
 }
 
 func (manager *agentManager) advanceAdvisory(ctx context.Context, workspace serveWorkspace, resource string,
-	file *turnWorkFile, advisory *turnAdvisory, client *agentHubClient, allowSend bool) error {
+	file *turnWorkFile, advisory *turnAdvisory, client *agentHubClient, allowSend bool, reads turnReads) error {
 	if !advisoryPending(*advisory) {
 		return nil
 	}
@@ -280,6 +283,8 @@ func (manager *agentManager) advanceAdvisory(ctx context.Context, workspace serv
 		return errors.New("pending advisory has no durable input")
 	}
 	if advisory.TurnID == "" {
+		clear(reads)
+		reads = nil
 		turnID, found, err := canonicalAdvisory(ctx, client, advisory)
 		if err != nil {
 			advisory.LastError = err.Error()
@@ -351,7 +356,11 @@ func (manager *agentManager) advanceAdvisory(ctx context.Context, workspace serv
 			}
 		}
 	}
-	turn, _, err := client.SessionTurn(ctx, advisory.SessionID, advisory.TurnID)
+	if advisory.State != "accepted" || advisory.Standalone || advisory.OriginTurnID != advisory.TurnID {
+		delete(reads, turnReadKey{advisory.SessionID, advisory.TurnID})
+		reads = nil
+	}
+	turn, _, err := reads.read(ctx, client, advisory.SessionID, advisory.TurnID)
 	if err != nil {
 		advisory.LastError = err.Error()
 		return nil
@@ -368,9 +377,12 @@ func (manager *agentManager) advanceAdvisory(ctx context.Context, workspace serv
 }
 
 func (manager *agentManager) reconcileAdvisories(ctx context.Context, workspace serveWorkspace, resource string,
-	file *turnWorkFile, client *agentHubClient, allowSend bool) error {
+	file *turnWorkFile, client *agentHubClient, allowSend bool, reads turnReads) error {
 	for index := range file.Advisories {
-		if err := manager.advanceAdvisory(ctx, workspace, resource, file, &file.Advisories[index], client, allowSend); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err := manager.advanceAdvisory(ctx, workspace, resource, file, &file.Advisories[index], client, allowSend, reads); err != nil {
 			return err
 		}
 	}
@@ -380,9 +392,10 @@ func (manager *agentManager) reconcileAdvisories(ctx context.Context, workspace 
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if err != nil || chat.StateNotice == nil {
+	if err != nil || chat.StateNotice == nil || ctx.Err() != nil {
 		return err
 	}
+	clear(reads)
 	notice := *chat.StateNotice
 	work := file.find(notice.OriginWorkID)
 	if allowSend && work != nil && !file.advisoryUnowned() {

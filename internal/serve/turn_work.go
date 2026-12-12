@@ -294,6 +294,28 @@ func recoverDeliveredWorkTurn(ctx context.Context, root string, client *agentHub
 	return turnID, err
 }
 
+type turnReadKey struct {
+	sessionID string
+	turnID    string
+}
+
+type turnReads map[turnReadKey]agentHubTurn
+
+func (reads turnReads) read(ctx context.Context, client *agentHubClient, sessionID, turnID string) (agentHubTurn, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return agentHubTurn{}, false, err
+	}
+	key := turnReadKey{sessionID, turnID}
+	if turn, found := reads[key]; found {
+		return turn, true, nil
+	}
+	turn, _, err := client.SessionTurn(ctx, sessionID, turnID)
+	if err == nil && reads != nil && firstNonEmpty(turn.TurnID, turn.ID) == turnID {
+		reads[key] = turn
+	}
+	return turn, false, err
+}
+
 func (m *agentManager) reconcileTurnWorkLocked(ctx context.Context, workspace serveWorkspace, resource string, client *agentHubClient) error {
 	file, err := loadTurnWork(workspace.Path, resource)
 	if err != nil {
@@ -321,7 +343,8 @@ func (m *agentManager) reconcileTurnWorkLocked(ctx context.Context, workspace se
 			return err
 		}
 	}
-	if err := m.reconcileAdvisories(ctx, workspace, resource, &file, client, !archived && !paused); err != nil {
+	reads := make(turnReads)
+	if err := m.reconcileAdvisories(ctx, workspace, resource, &file, client, !archived && !paused, reads); err != nil {
 		return err
 	}
 	wakeMailbox := false
@@ -333,6 +356,10 @@ func (m *agentManager) reconcileTurnWorkLocked(ctx context.Context, workspace se
 			}
 		}
 		if work.OutputDone {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			work.LastError = err.Error()
 			continue
 		}
 		if work.TurnID == "" {
@@ -355,6 +382,7 @@ func (m *agentManager) reconcileTurnWorkLocked(ctx context.Context, workspace se
 						continue
 					}
 					work.TurnID = turnID
+					delete(reads, turnReadKey{work.SessionID, turnID})
 				}
 				if work.TurnID == "" && (message.Status == resourceMessageCancelled ||
 					message.Status == resourceMessageUndeliverable || message.Status == resourceMessageDeliveryUnknown) {
@@ -367,7 +395,7 @@ func (m *agentManager) reconcileTurnWorkLocked(ctx context.Context, workspace se
 			}
 		}
 		queryStarted := time.Now()
-		turn, _, e := client.SessionTurn(ctx, work.SessionID, work.TurnID)
+		turn, reused, e := reads.read(ctx, client, work.SessionID, work.TurnID)
 		queryElapsed := time.Since(queryStarted)
 		if e != nil {
 			work.LastError = e.Error()
@@ -397,8 +425,8 @@ func (m *agentManager) reconcileTurnWorkLocked(ctx context.Context, workspace se
 				if terminalAt := generationTime(turn.CompletedAt); turn.Closed && !terminalAt.IsZero() {
 					lag = generationTime(work.LastPublishedAt).Sub(terminalAt)
 				}
-				log.Printf("Turn output published workspace=%s resource=%s work=%s turn=%s query_ms=%d terminal_at=%s observed_at=%s published_at=%s terminal_lag_ms=%d",
-					workspace.ID, resource, work.ID, work.TurnID, queryElapsed.Milliseconds(),
+				log.Printf("Turn output published workspace=%s resource=%s work=%s turn=%s query_ms=%d reused=%t terminal_at=%s observed_at=%s published_at=%s terminal_lag_ms=%d",
+					workspace.ID, resource, work.ID, work.TurnID, queryElapsed.Milliseconds(), reused,
 					turn.CompletedAt, work.TerminalObservedAt, work.LastPublishedAt, lag.Milliseconds())
 			}
 		}

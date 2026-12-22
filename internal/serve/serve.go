@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -350,7 +351,7 @@ func Main(args []string) error {
 		return err
 	}
 	defer listener.Close()
-	httpServer := &http.Server{Handler: rootMux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 75 * time.Second}
+	httpServer := &http.Server{Handler: protectAPI(rootMux), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 75 * time.Second}
 	serverErrors := make(chan error, 1)
 	go func() {
 		err := httpServer.Serve(listener)
@@ -435,21 +436,32 @@ func (h *readinessHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.next.ServeHTTP(w, r)
 }
 
+func protectAPI(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *server) httpHandler() (http.Handler, error) {
 	staticRoot, err := fs.Sub(staticFiles, "static")
 	if err != nil {
 		return nil, err
 	}
+	static, err := newStaticHandler(staticRoot)
+	if err != nil {
+		return nil, err
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		serveStatic(staticRoot, w, r)
-	})
+	mux.Handle("/", static)
 	mux.HandleFunc("/api/workspaces", s.handleWorkspaces)
 	mux.HandleFunc("/api/workspaces/", s.handleWorkspace)
 	mux.HandleFunc("/api/settings", s.handleSettings)
 	mux.HandleFunc("/api/settings/", s.handleSettings)
 	mux.HandleFunc("/api/doctor", s.handleDoctor)
-	return mux, nil
+	return protectAPI(mux), nil
 }
 
 func (s *server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
@@ -1538,7 +1550,7 @@ func serveRawPath(w http.ResponseWriter, r *http.Request, relPath, abs string) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": info.Name()}))
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+		http.ServeContent(contentWriter{w}, r, info.Name(), info.ModTime(), file)
 		return
 	}
 	sample, err := io.ReadAll(io.LimitReader(file, previewMaxBytes+1))
@@ -1557,7 +1569,7 @@ func serveRawPath(w http.ResponseWriter, r *http.Request, relPath, abs string) {
 	w.Header().Set("Content-Type", contentTypeWithCharset(fileMimeType(relPath, sample)))
 	w.Header().Set("Content-Disposition", "inline")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+	http.ServeContent(contentWriter{w}, r, info.Name(), info.ModTime(), file)
 }
 
 func (s *server) addCurrentDirectoryIfEmpty(ctx context.Context) {
@@ -2449,45 +2461,80 @@ func writeError(w http.ResponseWriter, err error, status int) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-func serveStatic(root fs.FS, w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
+type contentWriter struct{ http.ResponseWriter }
+
+func (writer contentWriter) WriteHeader(status int) {
+	if status >= 400 {
+		writer.Header().Set("Cache-Control", "no-store")
 	}
-	name := strings.TrimPrefix(r.URL.Path, "/")
-	if name == "" {
-		name = "index.html"
-	} else {
-		name = strings.TrimPrefix(urlpath.Clean("/"+name), "/")
-	}
-	data, err := fs.ReadFile(root, name)
+	writer.ResponseWriter.WriteHeader(status)
+}
+
+type staticAsset struct {
+	data    []byte
+	version string
+}
+
+func newStaticAsset(data []byte) staticAsset {
+	return staticAsset{data: data, version: fmt.Sprintf("%x", sha256.Sum256(data))}
+}
+
+var publicAssetPath = regexp.MustCompile(`^/(assets|vendor|workspace-icons)/[\w./-]+\.(js|css|png)$`)
+var indexReference = regexp.MustCompile(`(?:src|href)="/[^"]+"`)
+
+func newStaticHandler(root fs.FS) (http.Handler, error) {
+	index, err := fs.ReadFile(root, "index.html")
 	if err != nil {
-		if filepath.Ext(name) != "" && !strings.Contains(name, "/") {
-			http.NotFound(w, r)
-			return
+		return nil, err
+	}
+	assets := make(map[string]staticAsset)
+	index = indexReference.ReplaceAllFunc(index, func(ref []byte) []byte {
+		prefix, path, _ := strings.Cut(strings.TrimSuffix(string(ref), `"`), `"`)
+		if !publicAssetPath.MatchString(path) {
+			return ref
 		}
-		name = "index.html"
-		data, err = fs.ReadFile(root, name)
+		data, err := fs.ReadFile(root, path[1:])
 		if err != nil {
-			writeError(w, err, http.StatusInternalServerError)
+			return ref
+		}
+		asset := newStaticAsset(data)
+		assets[path] = asset
+		return []byte(prefix + `"` + path + "?v=" + asset.version + `"`)
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-	} else if info, statErr := fs.Stat(root, name); statErr == nil && info.IsDir() {
-		name = "index.html"
-		data, err = fs.ReadFile(root, name)
-		if err != nil {
-			writeError(w, err, http.StatusInternalServerError)
-			return
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		if name == "" {
+			name = "index.html"
+		} else {
+			name = strings.TrimPrefix(urlpath.Clean("/"+name), "/")
 		}
-	}
-	if contentType := mime.TypeByExtension(filepath.Ext(name)); contentType != "" {
-		w.Header().Set("Content-Type", contentType)
-	} else {
-		w.Header().Set("Content-Type", http.DetectContentType(data))
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	if r.Method == http.MethodHead {
-		return
-	}
-	_, _ = w.Write(data)
+		asset, found := assets[r.URL.Path]
+		if !found && name != "index.html" {
+			data, err := fs.ReadFile(root, name)
+			if err == nil {
+				asset = newStaticAsset(data)
+			} else if filepath.Ext(name) != "" && !strings.Contains(name, "/") {
+				http.NotFound(w, r)
+				return
+			} else {
+				name = "index.html"
+			}
+		}
+		if name == "index.html" {
+			asset.data = index
+		} else if r.URL.Path == "/"+name && publicAssetPath.MatchString(r.URL.Path) {
+			w.Header().Set("ETag", `"`+asset.version+`"`)
+			cache := "public, no-cache"
+			if r.URL.RawQuery == "v="+asset.version {
+				cache = "public, max-age=31536000, immutable"
+			}
+			w.Header().Set("Cache-Control", cache)
+		}
+		http.ServeContent(contentWriter{w}, r, name, time.Time{}, bytes.NewReader(asset.data))
+	}), nil
 }

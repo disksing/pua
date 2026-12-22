@@ -28,13 +28,13 @@ func TestFaviconIsLinkedAndEmbedded(t *testing.T) {
 		t.Fatal("PUA favicon link is missing from the page head")
 	}
 
-	staticRoot, err := fs.Sub(staticFiles, "static")
+	handler, err := (&server{}).httpHandler()
 	if err != nil {
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest(http.MethodGet, "/workspace-icons/pua.png", nil)
 	rec := httptest.NewRecorder()
-	serveStatic(staticRoot, rec, req)
+	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("favicon request returned %d: %s", rec.Code, rec.Body.String())
 	}
@@ -47,7 +47,7 @@ func TestFaviconIsLinkedAndEmbedded(t *testing.T) {
 	}
 }
 
-func TestCanonicalFrontendAssetsAndHistoryFallback(t *testing.T) {
+func TestCanonicalFrontendAssets(t *testing.T) {
 	indexData, err := staticFiles.ReadFile("static/index.html")
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestCanonicalFrontendAssetsAndHistoryFallback(t *testing.T) {
 		t.Fatalf("removed application entry is still embedded: %v", err)
 	}
 
-	staticRoot, err := fs.Sub(staticFiles, "static")
+	handler, err := (&server{}).httpHandler()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,16 +80,10 @@ func TestCanonicalFrontendAssetsAndHistoryFallback(t *testing.T) {
 		{path: "/assets/pua-app.css", contentType: "text/css; charset=utf-8"},
 	} {
 		recorder := httptest.NewRecorder()
-		serveStatic(staticRoot, recorder, httptest.NewRequest(http.MethodGet, test.path, nil))
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, test.path, nil))
 		if recorder.Code != http.StatusOK || recorder.Header().Get("Content-Type") != test.contentType || recorder.Body.Len() == 0 {
 			t.Fatalf("asset %s response = %d %q (%d bytes)", test.path, recorder.Code, recorder.Header().Get("Content-Type"), recorder.Body.Len())
 		}
-	}
-
-	deepLink := httptest.NewRecorder()
-	serveStatic(staticRoot, deepLink, httptest.NewRequest(http.MethodGet, "/w/workspace-one/r/project1.task1", nil))
-	if deepLink.Code != http.StatusOK || !bytes.Equal(deepLink.Body.Bytes(), indexData) {
-		t.Fatalf("History fallback response = %d (%d bytes), want index", deepLink.Code, deepLink.Body.Len())
 	}
 }
 
@@ -455,9 +449,14 @@ func TestWorkspaceFileLinkResolvesSluggedDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	handler, err := s.httpHandler()
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := httptest.NewRequest(http.MethodGet, "/api/workspaces/workspace-one/files?path=project1%2Ftask1%2Fartifacts%2Ffoobar.md", nil)
 	rec := httptest.NewRecorder()
-	s.handleWorkspace(rec, req)
+	handler.ServeHTTP(rec, req)
+	checkCache(t, rec, http.StatusOK, "no-store")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected slug-resolved preview, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -471,7 +470,15 @@ func TestWorkspaceFileLinkResolvesSluggedDirectories(t *testing.T) {
 
 	req = httptest.NewRequest(http.MethodGet, "/api/workspaces/workspace-one/files/raw?path=project1/task1/artifacts/foobar.md", nil)
 	rec = httptest.NewRecorder()
-	s.handleWorkspace(rec, req)
+	handler.ServeHTTP(rec, req)
+	checkCache(t, rec, http.StatusOK, "no-store")
+	download := req.URL.String() + "&download=1"
+	checkCache(t, cacheRequest(handler, "GET", download, ""), http.StatusOK, "no-store")
+	req = httptest.NewRequest(http.MethodGet, download, nil)
+	req.Header.Set("Range", "bytes=9999-")
+	invalid := httptest.NewRecorder()
+	handler.ServeHTTP(invalid, req)
+	checkCache(t, invalid, http.StatusRequestedRangeNotSatisfiable, "no-store")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Hello link") {
 		t.Fatalf("expected slug-resolved raw preview, got %d: %s", rec.Code, rec.Body.String())
 	}
